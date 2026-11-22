@@ -300,17 +300,51 @@ impl BackgroundLuminance {
 }
 
 type Source = Arc<Mutex<Option<Arc<BackgroundLuminance>>>>;
-type Cache = Vec<(PathBuf, Source)>;
+type Cache = Vec<((PathBuf, u32), Source)>;
 static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
+const ORIGINAL_MAX_EDGE: u32 = 4096;
+const EFFECT_MAX_EDGE: u32 = 2048;
 
-fn decode_source(bytes: &[u8]) -> Option<Arc<BackgroundLuminance>> {
+fn source_max_edge(effect: NewThreadBackgroundEffect) -> u32 {
+    if effect == NewThreadBackgroundEffect::None {
+        ORIGINAL_MAX_EDGE
+    } else {
+        EFFECT_MAX_EDGE
+    }
+}
+
+fn cached_source(cache: &Cache, path: &Path, max_edge: u32) -> Option<Source> {
+    cache
+        .iter()
+        .find_map(|((cached_path, cached_edge), source)| {
+            (cached_path == path && *cached_edge == max_edge).then(|| source.clone())
+        })
+}
+
+fn cache_source(cache: &mut Cache, path: &Path, max_edge: u32, source: Source) {
+    cache.retain(|((cached_path, cached_edge), _)| cached_path != path || *cached_edge != max_edge);
+    cache.push(((path.to_path_buf(), max_edge), source));
+    if cache.len() > 4 {
+        cache.remove(0);
+    }
+}
+
+fn decode_source(bytes: &[u8], max_edge: u32) -> Option<Arc<BackgroundLuminance>> {
     Some(source_from_image(
         &crate::new_thread_background_image::decode(bytes).ok()?,
+        max_edge,
     ))
 }
 
-fn source_from_image(image: &image::DynamicImage) -> Arc<BackgroundLuminance> {
-    let proxy = image.thumbnail(2048, 2048);
+fn source_from_image(image: &image::DynamicImage, max_edge: u32) -> Arc<BackgroundLuminance> {
+    // `thumbnail` enlarges small inputs, which would waste 4K-sized buffers.
+    // Keep the existing effect raster scale for its pixel-based treatments.
+    let target_edge = if max_edge == ORIGINAL_MAX_EDGE {
+        max_edge.min(image.width().max(image.height()).max(1))
+    } else {
+        max_edge
+    };
+    let proxy = image.thumbnail(target_edge, target_edge);
     let gray = proxy.to_luma8();
     Arc::new(BackgroundLuminance {
         width: gray.width(),
@@ -322,7 +356,7 @@ fn source_from_image(image: &image::DynamicImage) -> Arc<BackgroundLuminance> {
 }
 
 /// Fully decoded source and selected effect, built on the background executor.
-pub(crate) struct PreloadedArtwork(Arc<BackgroundLuminance>);
+pub(crate) struct PreloadedArtwork(Arc<BackgroundLuminance>, u32);
 
 impl PreloadedArtwork {
     /// Takes the image the caller already decoded to validate the candidate,
@@ -332,7 +366,8 @@ impl PreloadedArtwork {
         effect: NewThreadBackgroundEffect,
         light: bool,
     ) -> Self {
-        let source = source_from_image(image);
+        let max_edge = source_max_edge(effect);
+        let source = source_from_image(image, max_edge);
         let light = light
             && !matches!(
                 effect,
@@ -344,7 +379,7 @@ impl PreloadedArtwork {
             .lock()
             .unwrap()
             .push(((effect, light), Some(image)));
-        Self(source)
+        Self(source, max_edge)
     }
 
     pub fn color(&self) -> Option<zeron_theme::Color> {
@@ -354,31 +389,27 @@ impl PreloadedArtwork {
 
     pub fn install(self, path: &Path) {
         let mut cache = CACHE.get_or_init(|| Mutex::new(Vec::new())).lock().unwrap();
-        cache.retain(|(key, _)| key != path);
-        cache.push((path.to_path_buf(), Arc::new(Mutex::new(Some(self.0)))));
-        if cache.len() > 4 {
-            cache.remove(0);
-        }
+        cache_source(&mut cache, path, self.1, Arc::new(Mutex::new(Some(self.0))));
     }
 }
 
-fn background_luminance(path: &Path, cx: &mut gpui::App) -> Option<Arc<BackgroundLuminance>> {
+fn background_luminance(
+    path: &Path,
+    max_edge: u32,
+    cx: &mut gpui::App,
+) -> Option<Arc<BackgroundLuminance>> {
     let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
-    if let Some(source) = cache
-        .lock()
-        .ok()?
-        .iter()
-        .find_map(|(key, source)| (key == path).then(|| source.clone()))
-    {
+    let cached = {
+        let guard = cache.lock().ok()?;
+        cached_source(&guard, path, max_edge)
+    };
+    if let Some(source) = cached {
         return source.lock().ok()?.clone();
     }
     let pending = Arc::new(Mutex::new(None));
     {
         let mut cache = cache.lock().ok()?;
-        cache.push((path.to_path_buf(), pending.clone()));
-        if cache.len() > 4 {
-            cache.remove(0);
-        }
+        cache_source(&mut cache, path, max_edge, pending.clone());
     }
     let path = path.to_path_buf();
     cx.spawn(async move |cx| {
@@ -386,7 +417,7 @@ fn background_luminance(path: &Path, cx: &mut gpui::App) -> Option<Arc<Backgroun
             .background_executor()
             .spawn(async move {
                 let bytes = std::fs::read(path).ok()?;
-                decode_source(&bytes)
+                decode_source(&bytes, max_edge)
             })
             .await;
         cx.update(|cx| {
@@ -407,7 +438,8 @@ pub(super) fn prepare(
     cx: &mut gpui::App,
 ) -> Option<Arc<gpui::RenderImage>> {
     let light = matches!(theme.appearance, crate::theme::Appearance::Light);
-    background_luminance(path, cx).and_then(|source| source.raster_image(effect, light, cx))
+    background_luminance(path, source_max_edge(effect), cx)
+        .and_then(|source| source.raster_image(effect, light, cx))
 }
 fn dither_color([r, g, b, a]: [u8; 4], threshold: u8) -> [u8; 4] {
     let peak = r.max(g).max(b) as f32;
@@ -540,6 +572,60 @@ mod tests {
         assert!(!applied.active);
     }
 
+    #[test]
+    fn original_keeps_4k_while_effects_and_cache_use_their_own_resolution() {
+        let input = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            3840,
+            2160,
+            image::Rgba([173, 89, 231, 180]),
+        ));
+        let original = PreloadedArtwork::load(&input, NewThreadBackgroundEffect::None, false);
+        let original_image = original.0.effects.lock().unwrap()[0].1.clone().unwrap();
+        assert_eq!(
+            (
+                original_image.size(0).width.0,
+                original_image.size(0).height.0
+            ),
+            (3840, 2160)
+        );
+        assert_eq!(
+            original_image.as_bytes(0).unwrap()[..4],
+            [231, 89, 173, 180]
+        );
+
+        let small = image::DynamicImage::new_rgba8(32, 24);
+        let small = source_from_image(&small, source_max_edge(NewThreadBackgroundEffect::None));
+        assert_eq!((small.width, small.height), (32, 24));
+
+        let filtered = PreloadedArtwork::load(&input, NewThreadBackgroundEffect::Scanlines, false);
+        assert_eq!((filtered.0.width, filtered.0.height), (2048, 1152));
+        let path = Path::new("wallpaper.png");
+        let mut cache = Cache::new();
+        cache_source(
+            &mut cache,
+            path,
+            original.1,
+            Arc::new(Mutex::new(Some(original.0.clone()))),
+        );
+        cache_source(
+            &mut cache,
+            path,
+            filtered.1,
+            Arc::new(Mutex::new(Some(filtered.0.clone()))),
+        );
+        for (effect, expected) in [
+            (NewThreadBackgroundEffect::None, &original.0),
+            (NewThreadBackgroundEffect::Scanlines, &filtered.0),
+            (NewThreadBackgroundEffect::None, &original.0),
+        ] {
+            let cached = cached_source(&cache, path, source_max_edge(effect)).unwrap();
+            assert!(Arc::ptr_eq(
+                cached.lock().unwrap().as_ref().unwrap(),
+                expected
+            ));
+        }
+    }
+
     #[gpui::test]
     fn prewarming_decodes_off_thread_and_reuses_artwork_without_hero_geometry(
         cx: &mut gpui::TestAppContext,
@@ -549,9 +635,10 @@ mod tests {
         image::RgbaImage::from_pixel(32, 24, image::Rgba([173, 89, 231, 180]))
             .save(&path)
             .unwrap();
-        cx.update(|cx| assert!(background_luminance(&path, cx).is_none()));
+        let max_edge = source_max_edge(NewThreadBackgroundEffect::None);
+        cx.update(|cx| assert!(background_luminance(&path, max_edge, cx).is_none()));
         cx.run_until_parked();
-        let source = cx.update(|cx| background_luminance(&path, cx).unwrap());
+        let source = cx.update(|cx| background_luminance(&path, max_edge, cx).unwrap());
         cx.update(|cx| {
             assert!(
                 source
@@ -561,7 +648,7 @@ mod tests {
         });
         cx.run_until_parked();
         cx.update(|cx| {
-            let warm = background_luminance(&path, cx).unwrap();
+            let warm = background_luminance(&path, max_edge, cx).unwrap();
             assert!(Arc::ptr_eq(&source, &warm));
             let image = warm
                 .raster_image(NewThreadBackgroundEffect::None, false, cx)

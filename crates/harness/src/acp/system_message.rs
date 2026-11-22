@@ -261,6 +261,11 @@ mod tests {
             AgentEvent::AvailableCommands {
                 commands: Vec::new(),
             },
+            AgentEvent::NativeCommandResult {
+                user_message_id: Some("u".into()),
+                text: "Goal paused".into(),
+                is_error: false,
+            },
             AgentEvent::ToolResult {
                 id: "background-task".into(),
                 is_error: false,

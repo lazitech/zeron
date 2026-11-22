@@ -33,6 +33,7 @@ pub mod shortcuts;
 pub mod thread_naming;
 pub mod wallpaper;
 pub mod wallpaper_colors;
+pub mod wallpaper_library;
 pub mod widgets;
 mod worktrees;
 
@@ -743,6 +744,22 @@ pub fn set_new_thread_background_effect(effect: NewThreadBackgroundEffect, cx: &
     }
 }
 
+pub fn set_ascii_earth_enabled(enabled: bool, cx: &mut App) {
+    if update(SavePolicy::Immediate, cx, |settings| {
+        settings.ascii_earth_enabled = enabled;
+    }) {
+        cx.refresh_windows();
+    }
+}
+
+pub fn set_ascii_earth_live(enabled: bool, cx: &mut App) {
+    if update(SavePolicy::Immediate, cx, |settings| {
+        settings.ascii_earth_live = enabled;
+    }) {
+        cx.refresh_windows();
+    }
+}
+
 pub fn set_new_thread_background_adjustment(
     adjustment: NewThreadBackgroundAdjustment,
     cx: &mut App,
@@ -1266,6 +1283,10 @@ pub struct UiSettings {
     pub wallpaper_color: Option<zeron_theme::Color>,
     /// Non-destructive treatment composited inside the artwork's fade mask.
     pub new_thread_background_effect: NewThreadBackgroundEffect,
+    /// Show the ASCII globe behind the new-thread composer.
+    pub ascii_earth_enabled: bool,
+    /// Download updated satellite cloud imagery for the globe.
+    pub ascii_earth_live: bool,
     /// Snap animations to rest. Defaults to following the OS.
     pub reduce_motion: crate::motion::ReduceMotion,
     /// Also snap animations while the main window is not focused.
@@ -1376,6 +1397,8 @@ impl Default for UiSettings {
             wallpaper_theme_colors: false,
             wallpaper_color: None,
             new_thread_background_effect: NewThreadBackgroundEffect::None,
+            ascii_earth_enabled: false,
+            ascii_earth_live: true,
             reduce_motion: crate::motion::ReduceMotion::System,
             pause_animations_in_background: false,
             smooth_scrolling: true,
@@ -2214,6 +2237,8 @@ impl UiSettings {
             wallpaper_theme_colors,
             wallpaper_color,
             new_thread_background_effect,
+            ascii_earth_enabled,
+            ascii_earth_live,
             reduce_motion,
             pause_animations_in_background,
             smooth_scrolling,
@@ -2529,6 +2554,19 @@ mod tests {
         assert!(!loaded.compact_model_picker);
     }
 
+    #[test]
+    fn ascii_earth_preferences_merge_without_losing_concurrent_changes() {
+        let base = UiSettings::default();
+        let mut current = base.clone();
+        current.ascii_earth_enabled = true;
+        let mut edited = base.clone();
+        edited.ascii_earth_live = false;
+
+        let merged = UiSettings::merge_changes(&base, &edited, current);
+        assert!(merged.ascii_earth_enabled);
+        assert!(!merged.ascii_earth_live);
+    }
+
     /// Every build shares `ui-settings.json`, and up to v0.2.122 an unknown
     /// `pullRequestDestination` reset every UI setting. A saved file keeps
     /// that key to the names those builds know, and the full pick survives.
@@ -2645,6 +2683,8 @@ mod tests {
         assert_eq!(loaded.composer_send_behavior, ComposerSendBehavior::Enter);
         assert!(loaded.open_web_links_in_zeron);
         assert!(loaded.new_thread_composer_background.is_none());
+        assert!(!loaded.ascii_earth_enabled);
+        assert!(loaded.ascii_earth_live);
         assert_eq!(
             loaded.new_thread_background_effect,
             NewThreadBackgroundEffect::None
@@ -3437,6 +3477,8 @@ mod tests {
             wallpaper_theme_colors: false,
             wallpaper_color: None,
             new_thread_background_effect: NewThreadBackgroundEffect::Ascii,
+            ascii_earth_enabled: true,
+            ascii_earth_live: false,
             reduce_motion: crate::motion::ReduceMotion::On,
             pause_animations_in_background: true,
             smooth_scrolling: false,
@@ -3453,6 +3495,8 @@ mod tests {
         assert!(json.contains(r#""mathSize": 135"#));
         assert!(json.contains(r#""openWebLinksInZeron": false"#));
         assert!(json.contains(r#""newThreadBackgroundEffect": "ascii""#));
+        assert!(json.contains(r#""asciiEarthEnabled": true"#));
+        assert!(json.contains(r#""asciiEarthLive": false"#));
         assert!(json.contains(r#""focalX": 0.25"#));
         assert!(json.contains(r#""focalY": 0.75"#));
         assert!(json.contains(r#""zoom": 1.8"#));

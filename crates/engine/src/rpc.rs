@@ -2431,7 +2431,18 @@ fn usage_statistics_snapshot(
         zeron_inputs.push(session);
     }
     let sessions = usage_stats::merge_sessions(native_inputs, zeron_inputs);
-    usage_stats::build(sessions, coverage, generated_at_ms)
+    // Wake's local Claude adapter reads the default profile under this root.
+    let claude_cache_path = crate::repos::home_dir().join(".claude").join("stats-cache.json");
+    let claude_cache = match usage_stats::ClaudeStatsCache::load(&claude_cache_path) {
+        Ok(cache) => cache,
+        Err(error) => {
+            tracing::warn!(%error, "Claude Code historical usage unavailable");
+            coverage.partial = true;
+            coverage.unreadable_files = coverage.unreadable_files.saturating_add(1);
+            None
+        }
+    };
+    usage_stats::build(sessions, coverage, generated_at_ms, claude_cache)
 }
 
 /// The transcript watch as delta frames (`zeron_doc::transcript_delta`): a
@@ -2447,7 +2458,7 @@ fn doc_messages_stream(
             rx,
             None::<crate::doc_host::TranscriptSnapshot>,
             doc,
-            (None, None),
+            (None, None, None),
             zeron_doc::TranscriptBaseline::default(),
         ),
         |(mut rx, mut prev, doc, mut previous_usage, mut opening_baseline)| async move {
@@ -2493,15 +2504,16 @@ fn doc_messages_stream(
                 prev = Some(current);
                 // No-op commits (a second watcher attaching, command-only
                 // changes) produce empty deltas — skip the frame entirely.
-                let usage = (doc.context_usage(), doc.session_usage());
+                let usage = (doc.context_usage(), doc.session_usage(), doc.goal_snapshot());
                 if frame.is_empty_delta() && usage == previous_usage && replay_baseline.is_none() {
                     continue;
                 }
-                previous_usage = usage;
+                previous_usage = usage.clone();
                 let value = serde_json::to_value(zeron_doc::TranscriptUpdate {
                     frame,
                     context_usage: usage.0,
                     session_usage: usage.1,
+                    goal_snapshot: usage.2,
                     replay_baseline,
                 })
                 .ok()?;
@@ -2525,6 +2537,7 @@ async fn opening_doc_messages_stream(
             frame: zeron_doc::TranscriptFrame::reset(&entries),
             context_usage: handle.doc().context_usage(),
             session_usage: handle.doc().session_usage(),
+            goal_snapshot: handle.doc().goal_snapshot(),
             replay_baseline: Some(zeron_doc::TranscriptBaseline::capture(&entries)),
         })
         .map_err(|e| crate::EngineError::Other(e.to_string()))?;
@@ -6123,6 +6136,31 @@ mod context_usage_tests {
             "live plus recovered".len()
         );
         host.shutdown_workers().await;
+    }
+
+    #[tokio::test]
+    async fn goal_only_commits_reach_watch_and_reconnect() {
+        let doc = Arc::new(zeron_doc::SessionDoc::init("goal-chat").unwrap());
+        let (tx, rx) = watch::channel(crate::doc_host::TranscriptSnapshot::default());
+        let mut stream = doc_messages_stream(rx, doc.clone());
+        assert!(stream.next().await.unwrap()["goalSnapshot"].is_null());
+        let goal = zeron_proto::GoalSnapshot {
+            objective: "Inspect the server".into(),
+            status: "active".into(),
+            tokens_used: 42,
+            token_budget: None,
+            time_used_seconds: 12,
+        };
+        doc.update_goal_snapshot(Some(&goal)).unwrap();
+        tx.send_replace(crate::doc_host::TranscriptSnapshot::default());
+        let update = tokio::time::timeout(std::time::Duration::from_secs(1), stream.next())
+            .await.unwrap().unwrap();
+        assert_eq!(update["goalSnapshot"]["objective"], goal.objective);
+        let mut reconnect = doc_messages_stream(tx.subscribe(), doc.clone());
+        assert_eq!(reconnect.next().await.unwrap()["goalSnapshot"], update["goalSnapshot"]);
+        doc.update_goal_snapshot(None).unwrap();
+        tx.send_replace(crate::doc_host::TranscriptSnapshot::default());
+        assert!(stream.next().await.unwrap()["goalSnapshot"].is_null());
     }
 
     #[tokio::test]

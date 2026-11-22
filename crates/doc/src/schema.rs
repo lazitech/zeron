@@ -415,6 +415,33 @@ impl SessionDoc {
         &self.doc
     }
 
+    /// The current native goal, stored atomically alongside session metadata.
+    pub fn goal_snapshot(&self) -> Option<zeron_proto::GoalSnapshot> {
+        let loro::ValueOrContainer::Value(LoroValue::String(value)) =
+            self.doc.get_map("meta").get("goalSnapshot")?
+        else {
+            return None;
+        };
+        serde_json::from_str(&value).ok()
+    }
+
+    /// Replace or explicitly clear the goal without committing duplicate reports.
+    pub fn update_goal_snapshot(
+        &self,
+        goal: Option<&zeron_proto::GoalSnapshot>,
+    ) -> Result<(), DocError> {
+        let meta = self.doc.get_map("meta");
+        if self.goal_snapshot().as_ref() == goal && (goal.is_some() || meta.get("goalSnapshot").is_none()) {
+            return Ok(());
+        }
+        match goal {
+            Some(goal) => { meta.insert("goalSnapshot", serde_json::to_string(goal)?)?; }
+            None => { meta.delete("goalSnapshot")?; }
+        }
+        self.doc.commit();
+        Ok(())
+    }
+
     /// A single atomic value prevents tokens and capacity from tearing on sync.
     pub fn context_usage(&self) -> Option<zeron_proto::ContextUsage> {
         let loro::ValueOrContainer::Value(LoroValue::String(value)) =
@@ -2543,6 +2570,32 @@ mod tests {
 #[cfg(test)]
 mod context_usage_tests {
     use super::*;
+    #[test]
+    fn goal_snapshot_survives_replication_and_rebuild_and_can_be_cleared() {
+        let host = SessionDoc::init("goal-chat").unwrap();
+        let goal = zeron_proto::GoalSnapshot {
+            objective: "Inspect the server".into(),
+            status: "active".into(),
+            tokens_used: 42,
+            token_budget: Some(1000),
+            time_used_seconds: 12,
+        };
+        host.update_goal_snapshot(Some(&goal)).unwrap();
+        let version = host.doc().oplog_vv();
+        host.update_goal_snapshot(Some(&goal)).unwrap();
+        assert_eq!(host.doc().oplog_vv(), version);
+        let replica = SessionDoc::from_doc(LoroDoc::new());
+        replica.doc().import(&host.export_snapshot().unwrap()).unwrap();
+        assert_eq!(replica.goal_snapshot(), Some(goal.clone()));
+        let rebuilt = crate::rebuild_thin_doc(&replica).unwrap().doc;
+        assert_eq!(rebuilt.goal_snapshot(), Some(goal));
+        host.update_goal_snapshot(None).unwrap();
+        replica.doc().import(&host.doc().export(ExportMode::updates(&version)).unwrap()).unwrap();
+        assert_eq!(replica.goal_snapshot(), None);
+        let cleared = host.doc().oplog_vv();
+        host.update_goal_snapshot(None).unwrap();
+        assert_eq!(host.doc().oplog_vv(), cleared);
+    }
     #[test]
     fn session_usage_replaces_snapshots_and_survives_import_and_rebuild() {
         let host = SessionDoc::init("session-usage-chat").unwrap();

@@ -14,6 +14,11 @@ pub fn builtin_registry() -> &'static ThemeRegistry {
         families: vec![
             family("zeron", "Zeron", vec![zeron_light(), zeron_dark()]),
             family(
+                "lunar-graphite",
+                "Lunar Graphite",
+                vec![lunar_graphite_light(), lunar_graphite_dark()],
+            ),
+            family(
                 "vscode-default",
                 "VS Code Default",
                 vec![vscode_light(), vscode_dark()],
@@ -142,7 +147,7 @@ fn variant(seed: Seeds<'_>) -> ThemeVariant {
         diff_hunk: accent.primary.with_alpha(if dark { 0.08 } else { 0.07 }),
     };
     let terminal_background = c(seed.terminal_background);
-    let mut variant = ThemeVariant {
+    let variant = ThemeVariant {
         id: seed.id.into(),
         family_id: seed.family_id.into(),
         name: seed.name.into(),
@@ -159,6 +164,10 @@ fn variant(seed: Seeds<'_>) -> ThemeVariant {
         },
         source: seed.source,
     };
+    resolved(variant)
+}
+
+fn resolved(mut variant: ThemeVariant) -> ThemeVariant {
     // Hash the checked-in resolved definition itself (with the hash field
     // blanked), not merely its source URL. This makes provenance sensitive to
     // curation edits as well as upstream revision changes.
@@ -302,6 +311,111 @@ fn zeron_light() -> ThemeVariant {
             "MIT",
         ),
     })
+}
+
+// Neutral surfaces and silver text let lunar photography carry the homepage;
+// a restrained sea-glass accent marks interactive controls throughout the app.
+fn lunar_graphite_dark() -> ThemeVariant {
+    with_markup(
+        variant(Seeds {
+            id: "lunar-graphite-dark",
+            family_id: "lunar-graphite",
+            name: "Lunar Graphite Dark",
+            appearance: Appearance::Dark,
+            treatment: SurfaceTreatment::Frosted,
+            background: "#232527",
+            shell: "#2a2c2e",
+            raised: "#343739",
+            card: "#2c2e30",
+            text: "#f2f2ee",
+            muted: "#c9cdc9",
+            faint: "#a0a8a3",
+            accent: "#a4c9be",
+            danger: "#e29d98",
+            warning: "#d8bd83",
+            success: "#9ec6ad",
+            terminal_background: "#202223",
+            ansi: [
+                "#303638", "#e6a09a", "#a6c8aa", "#d9c18f", "#9db9cc", "#c3aacc", "#9ccac3",
+                "#d9ded9", "#88928d", "#efb8b1", "#c2ddc5", "#e8d5ac", "#bed1df", "#d9c7df",
+                "#bdded7", "#f2f2ee",
+            ],
+            syntax: [
+                "#a0aaa3", "#93bcba", "#b7c698", "#d9c296", "#a9bbd0", "#c8d9d0", "#d7d8ca",
+                "#eff0eb", "#afb7b1", "#b4cbc2", "#d6cdb0", "#e6a59e",
+            ],
+            source: source(
+                "lunar-graphite-dark",
+                "native",
+                "https://github.com/lazitech/zeron",
+                "lunar-graphite-v1",
+                "MIT",
+            ),
+        }),
+        [
+            "#d7e4dd", "#d9c296", "#a4c9be", "#a9bbd0", "#d7d8ca", "#f2f2ee",
+        ],
+    )
+}
+
+fn lunar_graphite_light() -> ThemeVariant {
+    with_markup(
+        variant(Seeds {
+            id: "lunar-graphite-light",
+            family_id: "lunar-graphite",
+            name: "Lunar Graphite Light",
+            appearance: Appearance::Light,
+            treatment: SurfaceTreatment::Frosted,
+            background: "#eff0ed",
+            shell: "#e3e6e2",
+            raised: "#ffffff",
+            card: "#f8f9f6",
+            text: "#111813",
+            muted: "#4c5853",
+            faint: "#67736d",
+            accent: "#326f60",
+            danger: "#a54b48",
+            warning: "#986d2e",
+            success: "#39735a",
+            terminal_background: "#f6f7f4",
+            ansi: [
+                "#2d3531", "#a04d48", "#457148", "#8a652b", "#456d88", "#785b87", "#2f746c",
+                "#52625b", "#6e7a73", "#91423e", "#37623d", "#77551f", "#355b77", "#694a78",
+                "#24645c", "#252b29",
+            ],
+            syntax: [
+                "#66736b", "#346b65", "#526b3f", "#88652d", "#4b6480", "#2d7260", "#665f45",
+                "#27332d", "#69756d", "#426f61", "#7d653a", "#9a4848",
+            ],
+            source: source(
+                "lunar-graphite-light",
+                "native",
+                "https://github.com/lazitech/zeron",
+                "lunar-graphite-v1",
+                "MIT",
+            ),
+        }),
+        [
+            "#294e42", "#88652d", "#326f60", "#4b6480", "#665f45", "#111813",
+        ],
+    )
+}
+
+fn with_markup(mut variant: ThemeVariant, colors: [&str; 6]) -> ThemeVariant {
+    for (name, color) in [
+        "markupHeading",
+        "markupRaw",
+        "markupLink",
+        "markupReference",
+        "markupEmphasis",
+        "markupStrong",
+    ]
+    .into_iter()
+    .zip(colors)
+    {
+        variant.syntax.insert(name.into(), c(color));
+    }
+    resolved(variant)
 }
 
 fn vscode_dark() -> ThemeVariant {

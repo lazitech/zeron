@@ -2651,6 +2651,7 @@ async fn run_session(session: Session) {
                 for _ in &texts {
                     let (prev, next) = rotate(&mut assistant_message_id);
                     if !send(&event_tx, AgentEvent::Steered {
+                        user_message_id: None,
                         assistant_message_id: Some(prev),
                         next_assistant_message_id: Some(next),
                     }).await {
@@ -3067,6 +3068,7 @@ async fn run_session(session: Session) {
                             // of a parked session here — images included.
                             let (prev, next) = rotate(&mut assistant_message_id);
                             let _ = send(&event_tx, AgentEvent::Steered {
+                                user_message_id: None,
                                 assistant_message_id: Some(prev),
                                 next_assistant_message_id: Some(next),
                             }).await;

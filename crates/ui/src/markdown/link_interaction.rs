@@ -188,7 +188,16 @@ impl Element for LinkRanges {
                             {
                                 activate_link(
                                     click_target.clone(),
-                                    LinkAction::Primary,
+                                    if event.modifiers().control {
+                                        LinkAction::External
+                                    } else if click_ui
+                                        .as_ref()
+                                        .is_some_and(|ui| ui.source_session.is_some())
+                                    {
+                                        LinkAction::Internal
+                                    } else {
+                                        LinkAction::Primary
+                                    },
                                     click_ui.as_ref(),
                                     window,
                                     cx,
@@ -305,9 +314,14 @@ impl Element for LinkRanges {
                     .ui
                     .as_ref()
                     .and_then(|ui| ui.file_link(&state.targets[index].original));
+                let transcript = self
+                    .ui
+                    .as_ref()
+                    .is_some_and(|ui| ui.source_session.is_some());
                 let cycle: &[usize] = match &file {
                     Some(file) if file.local => &[0, 1, 2, 3],
                     Some(_) => &[0, 3],
+                    None if transcript => &[0, 4, 5],
                     None => &[0, 4, 5, 6],
                 };
                 let file_resolved = file.is_some();
@@ -487,6 +501,10 @@ impl Element for LinkRanges {
                         5,
                         "link-menu-copy-address",
                     ));
+                }
+                // Transcript clicks always stay in Zeron; Ctrl+click is the
+                // explicit system action. Other surfaces keep their preference.
+                if !file_resolved && !transcript {
                     let open_in_zeron = crate::settings::current(cx).open_web_links_in_zeron;
                     let menu = state.menu.clone();
                     card = card.child(popover::menu_separator()).child(
@@ -661,7 +679,7 @@ mod tests {
 #[cfg(all(test, any(target_os = "linux", windows)))]
 mod rendered_tests {
     use super::*;
-    use gpui::{Context, Render};
+    use gpui::{Context, Render, TestAppContext};
     #[cfg(windows)]
     use gpui_platform::application as test_application;
     #[cfg(target_os = "linux")]
@@ -728,6 +746,55 @@ mod rendered_tests {
                     window,
                     &|_| None,
                 ))
+        }
+    }
+    #[gpui::test]
+    fn transcript_clicks_open_internally_and_ctrl_clicks_use_the_system(cx: &mut TestAppContext) {
+        let _selection = super::super::selection::test_state_lock();
+        cx.update(|cx| cx.set_global(Theme::dark()));
+        for (markdown, destination) in [
+            (
+                "[Docs](https://example.com/docs?q=yes#section)",
+                "https://example.com/docs?q=yes#section",
+            ),
+            ("https://example.com/docs", "https://example.com/docs"),
+            ("[File](src/lib.rs:27:3)", "src/lib.rs:27:3"),
+            (
+                "[Report](file:///tmp/report%20draft.md#L9)",
+                "file:///tmp/report%20draft.md#L9",
+            ),
+        ] {
+            let activated: Rc<RefCell<Vec<LinkActivation>>> = Rc::default();
+            let (_view, window) = cx.add_window_view(|_, _| Fixture {
+                markdown: markdown.into(),
+                width: 600.,
+                activated: activated.clone(),
+                source_local: true,
+                file_roots: None,
+            });
+            let position = window.update(|_, _| {
+                let (_, layout, _) =
+                    super::super::render::selection_test_snapshot("link-fixture:0");
+                layout.position_for_index(0).unwrap() + gpui::point(px(2.), px(8.))
+            });
+            for (modifiers, action) in [
+                (gpui::Modifiers::default(), LinkAction::Internal),
+                (
+                    gpui::Modifiers {
+                        control: true,
+                        ..Default::default()
+                    },
+                    LinkAction::External,
+                ),
+            ] {
+                window.simulate_click(position, modifiers);
+                let activated = activated.borrow();
+                let activation = activated.last().expect("link click must activate");
+                assert_eq!(activation.action, action, "{markdown}");
+                assert_eq!(activation.target.original, destination);
+                assert_eq!(activation.source_session.as_deref(), Some("session"));
+            }
+            assert_eq!(activated.borrow().len(), 2, "one activation per click");
         }
     }
     #[test]
@@ -987,17 +1054,11 @@ mod rendered_tests {
                                 !draw_has_tooltip(window, cx),
                                 "pending hover must not appear over the menu"
                             );
-                            let before = crate::settings::current(cx).open_web_links_in_zeron;
-                            key(window, "down", cx);
-                            key(window, "down", cx);
-                            key(window, "down", cx);
                             key(window, "enter", cx);
-                            assert_ne!(
-                                crate::settings::current(cx).open_web_links_in_zeron,
-                                before,
-                                "the fourth menu row toggles the default destination"
-                            );
-                            assert!(activated.borrow().is_empty());
+                            let activated = activated.borrow();
+                            assert_eq!(activated.len(), 1, "the menu action remains usable");
+                            assert_eq!(activated[0].action, LinkAction::Internal);
+                            assert_eq!(activated[0].target.original, "https://example.com/docs");
                             window.remove_window();
                         })
                         .unwrap();
@@ -1376,17 +1437,14 @@ mod rendered_tests {
             cx.simulate_mouse_down(position, MouseButton::Right, gpui::Modifiers::default());
             cx.simulate_mouse_up(position, MouseButton::Right, gpui::Modifiers::default());
             assert!(cx.debug_bounds("link-menu-open-zeron").is_some());
-            for selector in [
-                "link-menu-open-external",
-                "link-menu-copy-address",
-                "link-menu-default-destination",
-            ] {
+            for selector in ["link-menu-open-external", "link-menu-copy-address"] {
                 assert_eq!(
                     cx.debug_bounds(selector).is_some(),
                     !has_copy_path,
                     "{selector} mounts only for web links"
                 );
             }
+            assert!(cx.debug_bounds("link-menu-default-destination").is_none());
             for selector in ["link-menu-open-default", "link-menu-show-in-folder"] {
                 assert!(
                     cx.debug_bounds(selector).is_none(),

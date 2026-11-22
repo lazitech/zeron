@@ -4923,6 +4923,7 @@ async fn run_session(session: Session) {
                         if !send(
                             &event_tx,
                             AgentEvent::Steered {
+                                user_message_id: None,
                                 assistant_message_id: Some(prev),
                                 next_assistant_message_id: Some(next),
                             },
@@ -5052,6 +5053,7 @@ async fn run_session(session: Session) {
                         if !send(
                             &event_tx,
                             AgentEvent::Steered {
+                                user_message_id: None,
                                 assistant_message_id: Some(prev),
                                 next_assistant_message_id: Some(next),
                             },
@@ -5329,6 +5331,7 @@ async fn run_session(session: Session) {
                         if !send(
                             &event_tx,
                             AgentEvent::Steered {
+                                user_message_id: None,
                                 assistant_message_id: Some(prev),
                                 next_assistant_message_id: Some(next),
                             },
@@ -5370,6 +5373,7 @@ async fn run_session(session: Session) {
                     if !send(
                         &event_tx,
                         AgentEvent::Steered {
+                            user_message_id: None,
                             assistant_message_id: Some(prev),
                             next_assistant_message_id: Some(next),
                         },
@@ -5420,6 +5424,7 @@ async fn run_session(session: Session) {
                     if !send(
                         &event_tx,
                         AgentEvent::Steered {
+                            user_message_id: None,
                             assistant_message_id: Some(prev),
                             next_assistant_message_id: Some(next),
                         },
@@ -5498,6 +5503,7 @@ async fn run_session(session: Session) {
                     if !send(
                         &event_tx,
                         AgentEvent::Steered {
+                            user_message_id: None,
                             assistant_message_id: Some(prev),
                             next_assistant_message_id: Some(next),
                         },
@@ -5605,6 +5611,7 @@ async fn run_session(session: Session) {
                                 let message = e.to_string();
                                 done_current = true;
                                 if !send(&event_tx, AgentEvent::Steered {
+                                    user_message_id: None,
                                     assistant_message_id: Some(prev),
                                     next_assistant_message_id: Some(next),
                                 }).await
@@ -5658,6 +5665,7 @@ async fn run_session(session: Session) {
                         if !send(
                             &event_tx,
                             AgentEvent::Steered {
+                                user_message_id: None,
                                 assistant_message_id: Some(prev),
                                 next_assistant_message_id: Some(next),
                             },

@@ -1,10 +1,12 @@
-# Transcript web links
+# Transcript links
 
-Click an HTTP(S) link in an agent message to open and select a **new Browser tab** in that conversation. The right panel opens if necessary. Links in a subagent transcript belong to its containing conversation. A pending activation is discarded if the selected conversation has changed.
+Click an HTTP(S) link in an agent message to open and select a **new Browser tab** in that conversation. **Ctrl+click** opens the destination in the system's default browser. A normal click stays in Zeron regardless of the web-link preference used by file previews. The right panel opens if necessary. Links in a subagent transcript belong to its containing conversation. A pending activation is discarded if the selected conversation has changed.
 
-Right-click a link for **Open in Zeron**, **Open in external browser**, or **Copy link address**. The same menu includes **Open links in Zeron**, which controls normal click and Enter/Space activation and is enabled by default. The three explicit actions remain available regardless of that preference. Tab and Shift+Tab move through links and other controls when an input or completion menu does not consume the key. Enter or Space activates a focused link. Shift+F10 opens its action menu; arrows or Tab move through the actions, and Escape dismisses the menu.
+Click a file link to open Zeron's file reader at its optional line and column. **Ctrl+click** reveals a local file in the system file manager, using the decoded absolute path without its line/column suffix. Paths resolve against the linking conversation's checkout, its parent's checkout, then its device's project roots. An absolute path outside those roots can also be revealed when the conversation is local. Files on another device never trigger a local file-manager action.
 
-A github.com pull request link follows **Open pull requests in** (Settings → General → Links) while Open links in Zeron is on: **Pull request view** opens Zeron's own view as a tab in the conversation's pane, **In-app browser** opens a new Browser tab, and **Default browser** opens the system browser. With Open links in Zeron off, it opens in the system browser like any other link. **Open in Zeron** opens the pull request view when that is the chosen destination, and a Browser tab otherwise.
+Right-click a web link for **Open in Zeron**, **Open in external browser**, or **Copy link address**. File links offer **Open in Zeron**, **Copy file path**, and, for local files, **Open with default app** and **Show in folder**. Tab and Shift+Tab move through links and other controls when an input or completion menu does not consume the key. Enter or Space opens a focused link in Zeron. Shift+F10 opens its action menu; arrows or Tab move through the actions, and Escape dismisses the menu.
+
+A normal click on a github.com pull request link opens Zeron's own pull request view when **Open pull requests in** (Settings → General → Links) selects **Pull request view**, and a Browser tab otherwise. Ctrl+click always uses the system browser.
 
 Hover or keyboard focus shows the full destination, including when the Markdown label says something different. The compact tooltip fits the destination text up to 360 px, wraps long destinations, and scrolls within the window. Copy link address is available in the context menu. Opening that menu hides the tooltip and cancels pending hover disclosure until the menu closes. Inspecting a link makes no network requests. Scrolling the transcript, changing conversations, or removing a link dismisses its disclosure. So does a press anywhere else, which still reaches what was pressed, another link in the same message included.
 
@@ -32,7 +34,7 @@ ZERON_TRANSCRIPT_LINK_FIXTURE_ONLY=1 \
 
 If FFmpeg lacks `libx264`, add `BROWSER_FIXTURE_VIDEO_CODEC=mpeg4` to the runner environment.
 
-The Linux runner exercises X11 and nested Wayland with native pointer input. It captures hover disclosure, focus disclosure over a live Browser, the context menu, and successful navigation; it also checks complete clipboard content, independent tabs, and native visibility after closing. Unit and rendered tests cover external routing without launching the system browser, stale sessions, rejected destinations, keyboard navigation, selection drags, Unicode, resizing, tables, and streaming offset maps.
+The Linux runner exercises X11 and nested Wayland with native pointer input. It captures hover disclosure, focus disclosure over a live Browser, the context menu, and successful navigation; it also checks complete clipboard content, independent tabs, and native visibility after closing. Unit and rendered tests cover normal and Ctrl+click routing without launching system applications, file reveal paths, remote files, stale sessions, rejected destinations, keyboard navigation, selection drags, Unicode, resizing, tables, and streaming offset maps.
 
 On macOS, build the same example and run it with the release application's Info.plist:
 

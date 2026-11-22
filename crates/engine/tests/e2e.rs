@@ -2854,6 +2854,7 @@ async fn stale_tool_echo_after_steer_boundary_does_not_split_text() {
             },
         },
         AgentEvent::Steered {
+            user_message_id: None,
             assistant_message_id: Some("a-1".into()),
             next_assistant_message_id: Some("a-2".into()),
         },
@@ -2957,6 +2958,7 @@ async fn parked_steer_restamps_started_at_and_idle_clears_it() {
                 if let Some(_msg) = controls.steering.recv().await {
                     let _ = tx
                         .send(Ok(AgentEvent::Steered {
+                            user_message_id: None,
                             assistant_message_id: None,
                             next_assistant_message_id: None,
                         }))
@@ -3108,6 +3110,39 @@ async fn context_usage_settles_after_done_without_reopening_the_turn() {
             "usage does not create transcript rows"
         );
     }
+}
+
+#[tokio::test]
+async fn goal_snapshot_after_done_does_not_reopen_the_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let goal = zeron_proto::GoalSnapshot {
+        objective: "Inspect the server".into(),
+        status: "active".into(),
+        tokens_used: 42,
+        token_budget: None,
+        time_used_seconds: 12,
+    };
+    let core = assemble(
+        dir.path(),
+        Arc::new(ScriptedHarness {
+            script: vec![
+                AgentEvent::TextDelta { text: "Finished".into() },
+                done(DoneStatus::Completed),
+                AgentEvent::GoalSnapshot { goal: Some(goal.clone()) },
+            ],
+            step_delay: Duration::from_millis(20),
+            hang_until_interrupt: false,
+        }),
+    );
+    let handle = core.doc_host.open(CHAT).unwrap();
+    queue_as_viewer(handle.doc(), "goal-run", SessionCommandPayload::Run {
+        request: run_request("measure goal"),
+        message_id: "goal-user".into(),
+    });
+    wait_for(|| handle.doc().goal_snapshot().is_some(), "goal after Done").await;
+    assert_eq!(handle.doc().goal_snapshot(), Some(goal));
+    assert_eq!(core.sessions.session_status(CHAT).map(|s| s.status), Some(SessionStatus::Idle));
+    assert_eq!(entries(&core).len(), 2, "goal does not create transcript rows");
 }
 
 #[tokio::test]
@@ -3282,6 +3317,7 @@ async fn pending_steer_handoff_does_not_publish_a_completion() {
             None
         );
         tx.send(AgentEvent::Steered {
+            user_message_id: None,
             assistant_message_id: Some("a-1".into()),
             next_assistant_message_id: Some("a-steered".into()),
         })

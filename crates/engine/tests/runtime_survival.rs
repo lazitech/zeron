@@ -175,6 +175,7 @@ impl Harness for ProcessHarness {
                         }
                         let holding = prompt(&steer.prompt, steer.attachments.len());
                         let boundary = AgentEvent::Steered {
+                            user_message_id: None,
                             assistant_message_id: None,
                             next_assistant_message_id: None,
                         };

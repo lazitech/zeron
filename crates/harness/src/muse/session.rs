@@ -470,6 +470,7 @@ impl Runner {
         if self.deliveries.pop_front().is_some() {
             let old = std::mem::replace(&mut self.assistant, uuid::Uuid::new_v4().to_string());
             self.emit(AgentEvent::Steered {
+                user_message_id: None,
                 assistant_message_id: Some(old),
                 next_assistant_message_id: Some(self.assistant.clone()),
             })

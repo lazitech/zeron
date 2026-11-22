@@ -77,6 +77,11 @@ mod command_palette;
 mod file_mutations;
 mod files_panel;
 mod harness_updates;
+mod goal_card;
+#[cfg(test)]
+mod goal_card_tests;
+#[cfg(test)]
+mod link_activation_tests;
 mod navigation_focus;
 #[cfg(test)]
 mod navigation_tests;
@@ -1586,22 +1591,75 @@ pub(crate) fn new_thread_background(
                     gpui::canvas(
                         |_, _, _| {},
                         move |bounds, _, window, _cx| {
-                            if let Some(composer) = composer_bounds.get() {
-                                crate::new_thread_background_mask::paint(
-                                    artwork.clone(),
-                                    bounds,
-                                    composer,
-                                    adjustment,
-                                    cutout,
-                                    window,
-                                );
-                            }
+                            // The full-window wallpaper also appears before
+                            // a composer is mounted (for example on onboarding).
+                            let composer = composer_bounds.get().unwrap_or(bounds);
+                            crate::new_thread_background_mask::paint(
+                                artwork.clone(),
+                                bounds,
+                                composer,
+                                adjustment,
+                                cutout,
+                                window,
+                            );
                         },
                     )
                     .absolute()
                     .inset_0(),
                 )
         }))
+        .into_any_element()
+}
+
+/// Keep the entire globe above the measured input surface, including after
+/// resizing. The image is transparent; the actual theme remains the backdrop.
+fn ascii_earth_background(
+    image: Option<std::sync::Arc<gpui::RenderImage>>,
+    composer_bounds: crate::new_thread_background_mask::SurfaceBounds,
+    dissolve: f32,
+) -> AnyElement {
+    let Some(image) = image else {
+        return Empty.into_any_element();
+    };
+    div()
+        .id("ascii-earth-background")
+        .absolute()
+        .inset_0()
+        .overflow_hidden()
+        .opacity((1.0 - dissolve).clamp(0.0, 1.0) * 0.85)
+        .child(
+            gpui::canvas(
+                |_, _, _| {},
+                move |bounds, _, window, cx| {
+                    let width = f32::from(bounds.size.width);
+                    let height = f32::from(bounds.size.height);
+                    let bottom = composer_bounds
+                        .get()
+                        .map(|composer| f32::from(composer.top() - bounds.top()) - 20.0)
+                        .unwrap_or(height * 0.57);
+                    let diameter = (bottom - 52.0)
+                        .min(width * 0.68)
+                        .min(height * 0.64)
+                        .max(0.0);
+                    if diameter > 0.0 {
+                        let target = gpui::Bounds::new(
+                            gpui::point(
+                                bounds.left() + px((width - diameter) * 0.5),
+                                bounds.top() + px((bottom - diameter).max(44.0)),
+                            ),
+                            gpui::size(px(diameter), px(diameter)),
+                        );
+                        if window
+                            .paint_image(target, Default::default(), image.clone(), 0, false)
+                            .is_ok()
+                        {
+                            crate::ascii_earth::painted(&image, cx);
+                        }
+                    }
+                },
+            )
+            .size_full(),
+        )
         .into_any_element()
 }
 
@@ -4079,6 +4137,28 @@ impl Shell {
             return LinkOutcome::Rejected;
         }
         if activation.target.navigation.is_err() {
+            if activation.action == LinkAction::External {
+                use crate::workspace_links::{FileLinkResolution, first_root_owning};
+                let Some((_, owner_state)) = self.link_owner(&source, cx) else {
+                    return LinkOutcome::Rejected;
+                };
+                let owner_state = owner_state.read(cx);
+                let roots = owner_state.file_link_roots(&source);
+                return match first_root_owning(
+                    &activation.target.original,
+                    roots.iter().map(|root| root.root.as_str()),
+                ) {
+                    Some(FileLinkResolution::Owned { root, link }) if roots[root].local => {
+                        LinkOutcome::Reveal(roots[root].absolute(&link))
+                    }
+                    Some(FileLinkResolution::Outside(link))
+                        if owner_state.chat_is_local(&source) =>
+                    {
+                        LinkOutcome::Reveal(std::path::PathBuf::from(link.path))
+                    }
+                    _ => LinkOutcome::Rejected,
+                };
+            }
             return if matches!(
                 activation.action,
                 LinkAction::Primary | LinkAction::Internal
@@ -4774,6 +4854,7 @@ impl Shell {
                         frame: zeron_doc::TranscriptFrame::Reset { reset: entries },
                         context_usage: None,
                         session_usage: None,
+                        goal_snapshot: None,
                     };
                     let prepared = crate::transcript::TranscriptPreparation::default()
                         .prepare(&update)
@@ -8068,14 +8149,21 @@ impl Shell {
         // leave two competing + placements across the responsive variants.
         let plus_alpha = self.titlebar_plus_alpha(cx);
         let show_plus = plus_alpha > 0.01;
-        let over_artwork = settings::current(cx)
+        let ui_settings = settings::current(cx);
+        let over_artwork = ui_settings
             .new_thread_composer_background
             .as_ref()
             .is_some_and(|background| std::path::Path::new(&background.path).is_file());
+        let has_homepage_glass = matches!(self.route, Route::Chat)
+            && self.state.read(cx).selected_chat.is_none()
+            && !self.voice.read(cx).stage_open
+            && !ui_settings.ascii_earth_enabled
+            && over_artwork;
         let island_target = if matches!(self.route, Route::Chat)
             && (self.state.read(cx).selected_chat.is_none() || self.voice.read(cx).stage_open)
             && self.settings.sidebar_collapsed
             && over_artwork
+            && !has_homepage_glass
         {
             1.0
         } else {
@@ -11685,22 +11773,25 @@ impl Shell {
         main_content_width: f32,
         transcript_width: f32,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> (AnyElement, Option<AnyElement>) {
         let theme_owned = Theme::of(cx).clone();
         let theme = &theme_owned;
         let (border, text, faint) = (theme.border, theme.text, theme.text_faint);
 
         if matches!(self.route, Route::Statistics) {
             let outlet = self.statistics_outlet(cx);
-            return div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .pt(px(Theme::TITLEBAR_HEIGHT))
-                .flex()
-                .flex_col()
-                .child(div().flex_1().min_h_0().child(outlet))
-                .into_any_element();
+            return (
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .pt(px(Theme::TITLEBAR_HEIGHT))
+                    .flex()
+                    .flex_col()
+                    .child(div().flex_1().min_h_0().child(outlet))
+                    .into_any_element(),
+                None,
+            );
         }
 
         if matches!(self.route, Route::PullRequests) {
@@ -11714,14 +11805,17 @@ impl Shell {
                 .cloned()
                 .map(IntoElement::into_any_element)
                 .unwrap_or_else(|| Empty.into_any_element());
-            return div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .flex()
-                .flex_col()
-                .child(div().flex_1().min_h_0().child(outlet))
-                .into_any_element();
+            return (
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .child(div().flex_1().min_h_0().child(outlet))
+                    .into_any_element(),
+                None,
+            );
         }
 
         // Settings route: just the section outlet — the section label lives in
@@ -11729,15 +11823,18 @@ impl Shell {
         // underlaps: pad below the overlaid titlebar.
         if let Route::Settings(section) = self.route {
             let outlet = self.settings_outlet(section, window, cx);
-            return div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .pt(px(Theme::TITLEBAR_HEIGHT))
-                .flex()
-                .flex_col()
-                .child(div().flex_1().min_h_0().child(outlet))
-                .into_any_element();
+            return (
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .pt(px(Theme::TITLEBAR_HEIGHT))
+                    .flex()
+                    .flex_col()
+                    .child(div().flex_1().min_h_0().child(outlet))
+                    .into_any_element(),
+                None,
+            );
         }
 
         let _ = (text, border);
@@ -11750,6 +11847,8 @@ impl Shell {
             (has_spaces || no_project || has_appshots) && has_selection,
         );
         let ui_settings = settings::current(cx);
+        let ascii_earth_enabled = ui_settings.ascii_earth_enabled;
+        let ascii_earth_live = ui_settings.ascii_earth_live;
         let new_thread_background_setting = ui_settings.new_thread_composer_background;
         let new_thread_background_effect = ui_settings.new_thread_background_effect;
         let new_thread_background_adjustment = new_thread_background_setting
@@ -11821,35 +11920,137 @@ impl Shell {
                 ),
             )));
         let term_h = self.terminal_geometry.get().height;
-        let new_thread_background_layer = (!has_selection || dock_frame.active).then(|| {
+        let background_visible = !has_selection || dock_frame.active;
+        let earth_visible = background_visible && self.voice_stage_reveal(cx) < 0.999;
+        if !ascii_earth_enabled || !earth_visible {
+            crate::ascii_earth::retire(cx);
+        }
+        let mut homepage_wallpaper = None;
+        let new_thread_background_layer = background_visible.then(|| {
+            if ascii_earth_enabled {
+                if !earth_visible {
+                    return Empty.into_any_element();
+                }
+                const ROTATION: MotionSpec = MotionSpec::new(120_000, motion::EASE);
+                let phase = motion::pulse_delta_slow(&ROTATION, cx.entity_id(), cx);
+                let image = crate::ascii_earth::frame(
+                    phase,
+                    theme.appearance.is_light(),
+                    &self.data_dir,
+                    ascii_earth_live && window.is_window_active(),
+                    Some(cx.entity_id()),
+                    cx,
+                );
+                return ascii_earth_background(
+                    image,
+                    self.composer.read(cx).surface_bounds(),
+                    dock_frame.dissolve(),
+                );
+            }
             if artwork_frame.active {
                 window.request_animation_frame();
             }
-            let width = (self.viewport_width - self.sidebar_now()).max(0.0);
+            if artwork_frame.current.is_none() && artwork_frame.previous.is_none() {
+                return Empty.into_any_element();
+            }
+            let width = self.viewport_width.max(0.0);
             let bounds = self.composer.read(cx).surface_bounds();
             let opacity = new_thread_background_opacity(theme.is_frost());
-            div()
-                .absolute()
-                .inset_0()
-                .child(new_thread_background(
-                    artwork_frame.previous,
-                    artwork_frame.previous_adjustment,
-                    self.viewport_height,
-                    width,
-                    bounds.clone(),
-                    dock_frame.dissolve(),
-                    (1.0 - artwork_frame.mix) * opacity,
-                ))
-                .child(new_thread_background(
-                    artwork_frame.current,
-                    artwork_frame.current_adjustment,
-                    self.viewport_height,
-                    width,
-                    bounds,
-                    dock_frame.dissolve(),
-                    artwork_frame.mix * opacity,
-                ))
-                .into_any_element()
+            let wallpaper_opacity = (1.0 - dock_frame.dissolve()).clamp(0.0, 1.0)
+                * self.voice_stage_underlay_opacity(cx);
+            let artwork_presence = if artwork_frame.current.is_some() {
+                artwork_frame.mix
+            } else {
+                0.0
+            } + if artwork_frame.previous.is_some() {
+                1.0 - artwork_frame.mix
+            } else {
+                0.0
+            };
+            let chrome_opacity = wallpaper_opacity * artwork_presence;
+            // Backdrop blur does not inherit element opacity. Fade its radius
+            // explicitly, and unmount at rest when the photograph disappears.
+            let chrome_blur = crate::frost::MENU_BLUR * chrome_opacity;
+            let sidebar_width = self.sidebar_now();
+            let chrome_fill = theme.composer_surface_bg();
+            let chrome_border = theme.composer_surface_border();
+            homepage_wallpaper = Some(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .opacity(wallpaper_opacity)
+                    .child(new_thread_background(
+                        artwork_frame.previous,
+                        artwork_frame.previous_adjustment,
+                        self.viewport_height,
+                        width,
+                        bounds.clone(),
+                        0.0,
+                        (1.0 - artwork_frame.mix) * opacity,
+                    ))
+                    .child(new_thread_background(
+                        artwork_frame.current,
+                        artwork_frame.current_adjustment,
+                        self.viewport_height,
+                        width,
+                        bounds,
+                        0.0,
+                        artwork_frame.mix * opacity,
+                    ))
+                    .child(div().absolute().inset_0().bg(theme.bg.opacity(
+                        if theme.appearance.is_dark() {
+                            0.12
+                        } else {
+                            0.04
+                        },
+                    )))
+                    .children((chrome_opacity > 0.001).then(|| {
+                        // The two glass regions share the composer's material
+                        // and never overlap, including at the top-left corner.
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .opacity(artwork_presence)
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .right_0()
+                                    .h(px(Theme::TITLEBAR_HEIGHT))
+                                    .child(crate::frost::frosted(
+                                        0.0,
+                                        chrome_blur,
+                                        div()
+                                            .size_full()
+                                            .bg(chrome_fill)
+                                            .border_b_1()
+                                            .border_color(chrome_border),
+                                    )),
+                            )
+                            .when(sidebar_width > 0.5, |chrome| {
+                                chrome.child(
+                                    div()
+                                        .absolute()
+                                        .top(px(Theme::TITLEBAR_HEIGHT))
+                                        .bottom_0()
+                                        .left_0()
+                                        .w(px(sidebar_width))
+                                        .child(crate::frost::frosted(
+                                            0.0,
+                                            chrome_blur,
+                                            div()
+                                                .size_full()
+                                                .bg(chrome_fill)
+                                                .border_r_1()
+                                                .border_color(chrome_border),
+                                        )),
+                                )
+                            })
+                    }))
+                    .into_any_element(),
+            );
+            Empty.into_any_element()
         });
 
         // Content outlet: selected chat → transcript; nothing selected → the
@@ -11964,7 +12165,7 @@ impl Shell {
                 - 24.0,
             cx,
         );
-        self.chat_dropzone("chat-dropzone", self.composer.clone(), cx)
+        let content = self.chat_dropzone("chat-dropzone", self.composer.clone(), cx)
             .debug_selector(|| "chat-dropzone".into())
             .track_focus(&self.navigation_focus.main)
             .capture_any_mouse_down(cx.listener(|this, _, window, cx| {
@@ -12127,7 +12328,8 @@ impl Shell {
             })
             .child(Self::attachment_drop_overlay(theme))
             .child(Self::mention_drop_overlay(theme))
-            .into_any_element()
+            .into_any_element();
+        (content, homepage_wallpaper)
     }
 
     /// The "↓ Scroll to bottom" pill (round-9 §3): a LABELED rounded-full
@@ -13877,6 +14079,16 @@ impl Render for Shell {
             .clone()
             .unwrap_or_else(|| self.state.read(cx).gate());
 
+        // Other routes return before render_main; retire the globe here too.
+        if self.route != Route::Chat
+            || !self.settings.ascii_earth_enabled
+            || self.voice_stage_reveal(cx) >= 0.999
+            || gate != GatePhase::Ready
+            || restart_required
+        {
+            crate::ascii_earth::retire(cx);
+        }
+
         self.sync_browser_profile(cx);
         // Manual tween drive bookkeeping for this pass (see [`WidthTween`]).
         self.reduced_motion = motion::reduced_motion(cx);
@@ -14461,7 +14673,8 @@ impl Render for Shell {
                         cx,
                     )
                 });
-                let main = self.render_main(window, main_content_width, transcript_width, cx);
+                let (main, homepage_wallpaper) =
+                    self.render_main(window, main_content_width, transcript_width, cx);
                 // The Changes pane is chat-scoped chrome: the Settings route
                 // never renders it (zeron __root.tsx `!isSettings && activeChat`
                 // around the diff column) — the per-session open flags stay
@@ -14570,7 +14783,11 @@ impl Render for Shell {
                 // Its width rides the same tween as the sidebar, so the tone
                 // melts away with the collapse instead of vanishing in a frame.
                 let sidebar_now = self.sidebar_now();
-                let sidebar_tone = Self::sidebar_tone(sidebar_now, border_color, window);
+                let sidebar_tone = Self::sidebar_tone(sidebar_now, border_color, window)
+                    .when(homepage_wallpaper.is_some(), |tone| {
+                        tone.bg(gpui::transparent_black())
+                            .border_color(gpui::transparent_black())
+                    });
                 // The content row spans the FULL window height — the titlebar
                 // overlays it (glass, no fill), so the transcript can scroll
                 // under the header and fade out at its edge. Columns that
@@ -14579,6 +14796,8 @@ impl Render for Shell {
                 let page = div()
                     .size_full()
                     .relative()
+                    .children(homepage_wallpaper)
+                    .child(sidebar_tone)
                     .child(
                         div()
                             .size_full()
@@ -14623,8 +14842,7 @@ impl Render for Shell {
                     .child(self.render_titlebar_cluster(cx))
                     .children(self.render_sidebar_options_titlebar(cx))
                     .children(overlays);
-                root.child(sidebar_tone)
-                    .child(motion::fade_in("phase-app", page))
+                root.child(motion::fade_in("phase-app", page))
             }
             GatePhase::Loading => root, // splash overlay covers boot
             GatePhase::OrgGate => {
@@ -19338,6 +19556,16 @@ mod shortcut_focus_regressions {
 /// Native visual QA uses the production shell with isolated fixture data.
 #[cfg(feature = "appshots-fixture")]
 impl Shell {
+    pub fn fixture_open_goal(&mut self, cx: &mut Context<Self>) {
+        self.show_session_info(cx);
+    }
+    pub fn fixture_goal_card_visible(&self, cx: &App) -> bool {
+        self.state.read(cx).goal_snapshot.is_some() && self.session_info_visible(cx)
+    }
+    pub fn fixture_goal_surface_open(&self, cx: &App) -> bool {
+        self.right_pane_open(cx)
+    }
+
     pub fn fixture_appshots_settings(&mut self, open: bool, cx: &mut Context<Self>) {
         if open {
             self.open_settings(SettingsSection::Appshots, cx);

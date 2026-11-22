@@ -659,6 +659,7 @@ async fn steering_burst_reaches_one_model_step_and_confirms_each_message_on_cons
             while let Some(event) = stream.next().await {
                 match event.unwrap() {
                     AgentEvent::Steered {
+                        user_message_id: _,
                         assistant_message_id,
                         next_assistant_message_id,
                     } => {

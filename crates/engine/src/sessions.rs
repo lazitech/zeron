@@ -766,6 +766,7 @@ impl SessionsEngine {
         // cross-harness delivery before recording or routing the user turn.
         zeron_proto::invocation::validate_harness_invocations(&request.prompt, harness_id)
             .map_err(EngineError::Other)?;
+        validate_goal_attachments(harness_id, &request)?;
         // A revival reaching a chat that has a run again (a message sent
         // since boot): that run owns the chat, and reviving the old turn into
         // it would deliver the old request a second time. Checked again as
@@ -819,17 +820,38 @@ impl SessionsEngine {
             // A parked session started with another account (Cloud), from a
             // CLI binary since updated, or with native subagents since
             // switched: replace it.
+            let goal = (harness_id == live_harness.id())
+                .then(|| codex_goal_command(harness_id, &request.prompt))
+                .flatten();
+            let busy = self.turn_in_flight(chat_id) || self.holds_background_work(chat_id);
             let route = if self
                 .credential_changed(chat_id, harness_id, credential.as_deref())
                 .await
                 || self
-                    .binary_changed(chat_id, harness_id, live_harness, binary.as_deref())
+                    .binary_changed(chat_id, harness_id, live_harness.clone(), binary.as_deref())
                     .await
                 || self.native_subagents_changed(chat_id, harness_id, side_chats_only)
             {
                 None
             } else {
                 route
+            };
+            let route = match (goal, route) {
+                // Read-only controls use the live thread without implicitly
+                // changing its configuration. A busy thread must not be
+                // restarted to answer or pause the goal.
+                (Some(false), Some(_)) | (Some(false), None) if busy => Some(false),
+                (Some(false), Some(_)) => Some(false),
+                // Starting work needs the selected settings. Some changes
+                // require a new process, which would interrupt live work.
+                (Some(true), None) if busy => {
+                    return Err(EngineError::Other(
+                        "Cannot apply the selected Codex settings to the running session; \
+                         restore its settings or wait for it to finish before starting the goal"
+                            .into(),
+                    ));
+                }
+                (_, route) => route,
             };
             let user_id = message_id.clone().unwrap_or_else(new_id);
             let mut bootstrap = None;
@@ -938,6 +960,18 @@ impl SessionsEngine {
             // the routed run died with the message reclaimed, or the launch
             // configuration changed: replace the runtime.
             self.terminate(chat_id).await?;
+            if live_harness.id() != harness_id {
+                if self.is_live(chat_id, &run_id) {
+                    return Err(EngineError::Other(
+                        "The previous provider is still stopping; try again once it has exited".into(),
+                    ));
+                }
+                // The outgoing runtime may have reported its final goal while
+                // terminating, after the provider seam was written. Clear it
+                // before the incoming provider can report its own snapshot.
+                let handle = self.doc_handle(chat_id)?;
+                handle.doc().update_goal_snapshot(None)?;
+            }
         }
 
         // A Stop sent after this message cancelled it while it was on its
@@ -2780,6 +2814,7 @@ impl Inner {
                 // while the incoming provider has yet to report its usage.
                 let _ = doc.doc().clear_context_usage();
                 let _ = doc.doc().clear_session_usage();
+                let _ = doc.doc().update_goal_snapshot(None);
                 tracing::info!(
                     chat = %chat_id,
                     from = previous.as_str(),
@@ -2923,6 +2958,32 @@ impl Inner {
     }
 }
 
+/// `Some(true)` starts or resumes work, `Some(false)` only controls it.
+fn codex_goal_command(harness: HarnessId, prompt: &str) -> Option<bool> {
+    if harness != HarnessId::Codex {
+        return None;
+    }
+    let decoded = zeron_proto::invocation::invocation_prompt(prompt);
+    let ("goal", args) = zeron_proto::invocation::leading_command(&decoded)? else {
+        return None;
+    };
+    Some(
+        !args.is_empty()
+            && !args.eq_ignore_ascii_case("pause")
+            && !args.eq_ignore_ascii_case("clear")
+            && !args.eq_ignore_ascii_case("edit"),
+    )
+}
+
+fn validate_goal_attachments(harness: HarnessId, request: &RunRequest) -> Result<(), EngineError> {
+    if codex_goal_command(harness, &request.prompt).is_some() && !request.attachments.is_empty() {
+        return Err(EngineError::Other(
+            "Codex goal commands cannot include attachments; send them in a separate prompt".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Whether the provider routes this prompt as a native command: a command
 /// selected in the composer leads it, or its delivered text leads with a
 /// `/name` in the command grammar (Codex `command_request`, OpenCode
@@ -2957,6 +3018,25 @@ fn native_command(prompt: &str, harness: HarnessId) -> bool {
     };
     invocation::leading_command(&delivered)
         .is_some_and(|(name, _)| invocation::valid_skill_command_name(name))
+}
+
+fn take_confirmed_steer(
+    pending: &mut std::collections::VecDeque<RoutedSteer>,
+    harness: HarnessId,
+    assistant_message_id: Option<&str>,
+    user_message_id: Option<&str>,
+) -> Option<RoutedSteer> {
+    if let Some(id) = user_message_id {
+        let index = pending.iter().position(|steer| steer.message_id == id)?;
+        return pending.remove(index);
+    }
+    // Existing non-Codex adapters may omit segment IDs on real steers.
+    // Codex uses an empty previous ID for an autonomous goal turn.
+    if assistant_message_id.is_some() || harness != HarnessId::Codex {
+        pending.pop_front()
+    } else {
+        None
+    }
 }
 
 /// What boot recovery does with a turn the engine cut off.
@@ -3014,6 +3094,7 @@ fn turn_tail(events: impl Iterator<Item = AgentEvent>, closed: bool) -> TurnTail
             | AgentEvent::GeneratedImage { .. }
             | AgentEvent::Visual { .. }
             | AgentEvent::AssistantMessageCompleted { .. }
+            | AgentEvent::NativeCommandResult { .. }
             | AgentEvent::Steered { .. } => tail.reached_provider = true,
             _ => {}
         }
@@ -3421,6 +3502,39 @@ fn finish_segment<'a>(
     }
 }
 
+fn write_native_command_result<'a>(
+    doc: &'a SessionDoc,
+    writer: &mut Option<SegmentWriter<'a>>,
+    entry_id: &str,
+    device_id: &str,
+    started_at: i64,
+    folded: &[MessagePart],
+    text: &str,
+    is_error: bool,
+) -> Result<(), DocError> {
+    sync_segment(doc, writer, entry_id, device_id, started_at, folded)?;
+    let part = if is_error {
+        MessagePart::Error {
+            id: new_id(),
+            message: text.into(),
+        }
+    } else {
+        MessagePart::Text {
+            id: new_id(),
+            text: text.into(),
+        }
+    };
+    finish_segment(
+        doc,
+        None,
+        &new_id(),
+        device_id,
+        now_ms(),
+        &[part],
+        MessageStatus::Complete,
+    )
+}
+
 /// Resume bookkeeping for one run task: which user entry the run answers (so
 /// the startup-crash retry re-dispatches idempotently against the same doc
 /// entry), whether `dispatch` injected the resume id itself (only
@@ -3529,6 +3643,7 @@ async fn drive_run(
     if request.resume.is_none() {
         let _ = doc.clear_context_usage();
         let _ = doc.clear_session_usage();
+        let _ = doc.update_goal_snapshot(None);
     }
     // Kept whole for the startup-crash retry (same user entry; dispatch
     // re-injects the stored resume id). Option so the retry branch (inside
@@ -3919,6 +4034,7 @@ async fn drive_run(
     // A snapshot already reported by this run belongs to the session that is
     // actually running, so a later SessionStarted must not discard it.
     let mut saw_session_usage = false;
+    let mut saw_goal_snapshot = false;
     // Liveness heartbeat: this loop RUNNING is proof the harness stream is
     // open, so freshness must not depend on events arriving. Silent stretches
     // are normal and UNBOUNDED — a long tool call, redacted thinking, an
@@ -4549,6 +4665,59 @@ async fn drive_run(
             }
             continue;
         }
+        // Goal reports can arrive after Done without starting a new turn.
+        if let AgentEvent::GoalSnapshot { goal } = &event {
+            saw_goal_snapshot = true;
+            if let Err(err) = doc_ref.update_goal_snapshot(goal.as_ref()) {
+                tracing::warn!(%chat_id, error = %err, "goal snapshot write failed");
+            }
+            continue;
+        }
+        if let AgentEvent::NativeCommandResult {
+            user_message_id,
+            text,
+            is_error,
+        } = &event
+        {
+            inner.publish(&chat_id, &event);
+            if let Some(id) = user_message_id {
+                let confirmed = lock(&inner.runs)
+                    .get(&chat_id)
+                    .filter(|h| h.run_id == run_id)
+                    .and_then(|h| {
+                        take_confirmed_steer(
+                            &mut lock(&h.routed_steers),
+                            harness_id,
+                            None,
+                            Some(id),
+                        )
+                    });
+                if confirmed.is_some_and(|steer| steer.fork_history)
+                    && let Some(session) = lock(&inner.harness_sessions)
+                        .get(&chat_id)
+                        .map(|known| known.session_id.clone())
+                        .filter(|id| !id.is_empty())
+                {
+                    let _ = doc.set_fork_history_session(&session);
+                }
+            }
+            match write_native_command_result(
+                doc_ref,
+                &mut writer,
+                &entry_id,
+                &device_id,
+                segment_started,
+                &folded,
+                text,
+                *is_error,
+            ) {
+                Ok(()) => dirty = false,
+                Err(err) => {
+                    tracing::warn!(chat = %chat_id, error = %err, "native command result write failed")
+                }
+            }
+            continue;
+        }
         // PARKED: a steer boundary, a terminal Done, or SELF-CONTINUED OUTPUT
         // re-opens the session; everything else stays gated. The ACP child
         // keeps forwarding `session/update` frames after a turn completes,
@@ -4782,8 +4951,9 @@ async fn drive_run(
 
         // A steer boundary splits the assistant entry exactly where the fold resets.
         if let AgentEvent::Steered {
+            assistant_message_id,
             next_assistant_message_id,
-            ..
+            user_message_id,
         } = &event
         {
             inner.publish(&chat_id, &event);
@@ -4815,7 +4985,14 @@ async fn drive_run(
             let confirmed = lock(&inner.runs)
                 .get(&chat_id)
                 .filter(|h| h.run_id == run_id)
-                .and_then(|h| lock(&h.routed_steers).pop_front());
+                .and_then(|h| {
+                    take_confirmed_steer(
+                        &mut lock(&h.routed_steers),
+                        harness_id,
+                        assistant_message_id.as_deref(),
+                        user_message_id.as_deref(),
+                    )
+                });
             // Consumed: a steer carrying the fork history delivered it to
             // this runtime's provider session.
             if confirmed.is_some_and(|steer| steer.fork_history)
@@ -4845,6 +5022,13 @@ async fn drive_run(
                         .is_some_and(|resume| resume != session_id)
                 {
                     let _ = doc.clear_session_usage();
+                }
+                if !saw_session_started
+                    && !saw_goal_snapshot
+                    && !session_id.is_empty()
+                    && resumed_session.as_deref().is_some_and(|resume| resume != session_id)
+                {
+                    let _ = doc.update_goal_snapshot(None);
                 }
                 saw_session_started = true;
                 // The event's own cwd (where the harness actually created the
@@ -5148,6 +5332,72 @@ async fn drive_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_command_result_preserves_in_flight_tool_and_entry_order() {
+        let doc = SessionDoc::init("native-result-live-tool").unwrap();
+        let mut writer = None;
+        let mut folded = Vec::new();
+        fold_event_into_parts(
+            &mut folded,
+            &AgentEvent::ToolCall {
+                id: "tool".into(),
+                call: zeron_proto::ToolCall::Unknown {
+                    name: "running".into(),
+                    input: None,
+                },
+            },
+        );
+        write_native_command_result(
+            &doc,
+            &mut writer,
+            "active",
+            "device",
+            1,
+            &folded,
+            "Goal paused.",
+            false,
+        )
+        .unwrap();
+        let entries = doc.read_entries().unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].id, "active");
+        assert!(matches!(
+            &entries[0].parts[0],
+            MessagePart::Tool {
+                resolved: false,
+                ..
+            }
+        ));
+        assert!(
+            matches!(&entries[1].parts[0], MessagePart::Text { text, .. } if text == "Goal paused.")
+        );
+        fold_event_into_parts(
+            &mut folded,
+            &AgentEvent::ToolResult {
+                id: "tool".into(),
+                is_error: false,
+                output: Some("done".into()),
+                diff: None,
+            },
+        );
+        finish_segment(
+            &doc,
+            writer.take(),
+            "active",
+            "device",
+            1,
+            &folded,
+            MessageStatus::Complete,
+        )
+        .unwrap();
+        let entries = doc.read_entries().unwrap();
+        assert!(matches!(
+            &entries[0].parts[0],
+            MessagePart::Tool { resolved: true, .. }
+        ));
+        assert_eq!(entries.len(), 2);
+    }
 
     #[test]
     fn cursor_recovery_converts_rich_messages_before_json_encoding() {
@@ -5840,6 +6090,13 @@ mod tests {
         };
         let handle = core.doc_host.open(chat).unwrap();
         handle.doc().update_session_usage(stale).unwrap();
+        handle.doc().update_goal_snapshot(Some(&zeron_proto::GoalSnapshot {
+            objective: "stale goal".into(),
+            status: "active".into(),
+            tokens_used: 100,
+            token_budget: None,
+            time_used_seconds: 10,
+        })).unwrap();
         core.sessions
             .inner
             .remember_harness_session(chat, "old-native", "/tmp", HarnessId::Mock);
@@ -5873,6 +6130,7 @@ mod tests {
         .await
         .unwrap();
         let usage = handle.doc().session_usage();
+        assert_eq!(handle.doc().goal_snapshot(), None, "fresh native session clears stale goal");
         feed.send(AgentEvent::Done {
             status: DoneStatus::Completed,
             result: None,
@@ -6146,6 +6404,7 @@ mod tests {
         let steered = AgentEvent::Steered {
             assistant_message_id: None,
             next_assistant_message_id: None,
+            user_message_id: None,
         };
         assert!(tail_of(vec![done(DoneStatus::Completed), steered], false).reached_provider);
     }
@@ -6298,6 +6557,88 @@ mod tests {
             &format!("{selected} the parser"),
             HarnessId::ClaudeCode
         ));
+        assert!(native_command("/goal pause", HarnessId::Codex));
+        assert_eq!(codex_goal_command(HarnessId::Codex, "/goal"), Some(false));
+        assert_eq!(
+            codex_goal_command(HarnessId::Codex, "/goal pause"),
+            Some(false)
+        );
+        assert_eq!(
+            codex_goal_command(HarnessId::Codex, "/goal resume"),
+            Some(true)
+        );
+        assert_eq!(
+            codex_goal_command(HarnessId::Codex, "/goal finish"),
+            Some(true)
+        );
+        assert_eq!(
+            codex_goal_command(HarnessId::ClaudeCode, "/goal pause"),
+            None
+        );
+        assert_eq!(
+            codex_goal_command(HarnessId::Codex, "    /goal pause"),
+            None
+        );
+    }
+
+    #[test]
+    fn codex_goal_confirmation_can_overtake_an_older_steer() {
+        let steer = |message_id: &str| RoutedSteer {
+            prompt: message_id.into(),
+            message_id: message_id.into(),
+            fork_history: false,
+            after_stop: false,
+            request: None,
+        };
+        let mut pending = std::collections::VecDeque::from([steer("older"), steer("goal")]);
+        assert!(take_confirmed_steer(&mut pending, HarnessId::Codex, None, None).is_none());
+        assert_eq!(pending.len(), 2);
+        assert_eq!(
+            take_confirmed_steer(
+                &mut pending,
+                HarnessId::Codex,
+                Some("previous"),
+                Some("goal")
+            )
+            .unwrap()
+            .message_id,
+            "goal"
+        );
+        assert!(
+            take_confirmed_steer(
+                &mut pending,
+                HarnessId::Codex,
+                Some("previous"),
+                Some("missing")
+            )
+            .is_none()
+        );
+        assert_eq!(
+            take_confirmed_steer(&mut pending, HarnessId::Codex, Some("previous"), None)
+                .unwrap()
+                .message_id,
+            "older"
+        );
+        pending.push_back(steer("mock"));
+        assert_eq!(
+            take_confirmed_steer(&mut pending, HarnessId::Mock, None, None)
+                .unwrap()
+                .message_id,
+            "mock"
+        );
+    }
+
+    #[test]
+    fn codex_goal_commands_reject_attachments() {
+        let mut input = request();
+        input.prompt = "/goal pause".into();
+        input.attachments = vec!["/tmp/image.png".into()];
+        assert!(validate_goal_attachments(HarnessId::Codex, &input).is_err());
+        assert!(validate_goal_attachments(HarnessId::ClaudeCode, &input).is_ok());
+        input.prompt = "look at the image".into();
+        assert!(validate_goal_attachments(HarnessId::Codex, &input).is_ok());
+        input.prompt = "    /goal pause".into();
+        assert!(validate_goal_attachments(HarnessId::Codex, &input).is_ok());
     }
 
     #[test]

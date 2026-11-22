@@ -54,6 +54,7 @@ struct CachedTranscript {
     entries: Vec<SessionMessageEntry>,
     context_usage: Option<zeron_proto::ContextUsage>,
     session_usage: Option<zeron_proto::SessionUsage>,
+    goal_snapshot: Option<zeron_proto::GoalSnapshot>,
     bytes: usize,
 }
 
@@ -1002,6 +1003,7 @@ pub struct AppState {
     pub queue: Vec<zeron_doc::QueuedMessage>,
     pub context_usage: Option<zeron_proto::ContextUsage>,
     pub session_usage: Option<zeron_proto::SessionUsage>,
+    pub goal_snapshot: Option<zeron_proto::GoalSnapshot>,
     /// The selected chat has a transcript from a `WatchDocMessages` reset
     /// (including a retained reset from an earlier visit). An
     /// empty transcript is otherwise indistinguishable from the pre-replay
@@ -1187,6 +1189,7 @@ impl AppState {
             queue: Vec::new(),
             context_usage: None,
             session_usage: None,
+            goal_snapshot: None,
             transcript_replayed: false,
             transcript_baselines: HashMap::new(),
             transcript_cache: Default::default(),
@@ -1448,6 +1451,7 @@ impl AppState {
             self.transcript.clear();
             self.context_usage = None;
             self.session_usage = None;
+            self.goal_snapshot = None;
             self.transcript_revision = self.transcript_revision.wrapping_add(1);
             self.transcript_replayed = false;
             self.transcript_task = None;
@@ -2036,6 +2040,10 @@ impl AppState {
         }
         if self.session_usage != update.session_usage {
             self.session_usage = update.session_usage;
+            cx.notify();
+        }
+        if self.goal_snapshot != update.goal_snapshot {
+            self.goal_snapshot = update.goal_snapshot;
             cx.notify();
         }
         Ok(())
@@ -3603,6 +3611,7 @@ impl AppState {
         self.prepared_transcripts.clear();
         self.context_usage = None;
         self.session_usage = None;
+        self.goal_snapshot = None;
         self.transcript_revision = self.transcript_revision.wrapping_add(1);
         self.transcript_replayed = false;
         self.echoes.clear();
@@ -4310,6 +4319,7 @@ impl AppState {
                     entries,
                     context_usage: self.context_usage,
                     session_usage: self.session_usage,
+                    goal_snapshot: self.goal_snapshot.clone(),
                     bytes,
                 });
                 while self.transcript_cache.len() > TRANSCRIPT_CACHE_CAP
@@ -4337,6 +4347,7 @@ impl AppState {
         self.transcript.clear();
         self.context_usage = None;
         self.session_usage = None;
+        self.goal_snapshot = None;
         self.transcript_revision = self.transcript_revision.wrapping_add(1);
         self.transcript_replayed = false;
         if let Some(cached) = cached {
@@ -4356,6 +4367,7 @@ impl AppState {
             self.transcript = cached.entries;
             self.context_usage = cached.context_usage;
             self.session_usage = cached.session_usage;
+            self.goal_snapshot = cached.goal_snapshot;
             self.transcript_replayed = true;
         }
         self.transcript_task = None;
@@ -5718,6 +5730,7 @@ mod tests {
                 frame: TranscriptFrame::reset(&[user_entry(id)]),
                 context_usage: None,
                 session_usage: None,
+                goal_snapshot: None,
                 replay_baseline: None,
             };
             state.select_chat(Some("whale".into()), cx);

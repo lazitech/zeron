@@ -613,6 +613,7 @@ async fn steering_spam_preserves_every_turn_in_order_and_closes_cleanly() {
                         current = Some(assistant_message_id);
                     }
                     AgentEvent::Steered {
+                        user_message_id: _,
                         assistant_message_id,
                         next_assistant_message_id,
                     } => {

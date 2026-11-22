@@ -498,6 +498,8 @@ impl RowBuilder {
                             });
                             rows.push(Placed { core, gap });
                         }
+                        // A non-blocking question repeats the message text.
+                        MessagePart::Input { request_id, .. } if zeron_proto::is_async_question(request_id) => {}
                         MessagePart::Input { id, questions, resolved, answers, .. } => {
                             use zeron_proto::view::InputOutcome;
                             let (text, white_space) = match zeron_proto::view::input_outcome(questions, *resolved, answers.as_deref()) {

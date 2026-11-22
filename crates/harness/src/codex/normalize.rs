@@ -664,6 +664,53 @@ pub(crate) fn map_item(phase: Phase, item: &Value) -> Vec<AgentEvent> {
 
 /// The text of a `userMessage` thread item. Codex builds have carried both
 /// shapes: a plain `text` field and a `content` array of text blocks.
+/// Questions on a completed `agentMessage` delivered asynchronously
+/// (`request_user_input_async`, 0.166.0 schema: `delivery: "async"`,
+/// `questions: [{title, options?}]`). The turn does not wait: the person
+/// answers with their next message. Empty for every other message.
+pub(crate) fn async_questions(item: &Value) -> Vec<zeron_proto::UserInputQuestion> {
+    if str_field(item, &["delivery"]) != "async" {
+        return Vec::new();
+    }
+    field(item, &["questions"])
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .enumerate()
+        .filter_map(|(index, question)| {
+            let title = str_field(question, &["title", "question", "prompt"]);
+            let title = title.trim();
+            if title.is_empty() {
+                return None;
+            }
+            let mut options: Vec<String> = Vec::new();
+            for option in field(question, &["options"])
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+            {
+                let label = match option {
+                    Value::String(label) => label.trim().to_owned(),
+                    other => str_field(other, &["label", "value", "title"]).trim().to_owned(),
+                };
+                if !label.is_empty() && !options.contains(&label) {
+                    options.push(label);
+                }
+            }
+            Some(zeron_proto::UserInputQuestion {
+                id: format!("q{index}"),
+                header: "Codex question".into(),
+                question: title.to_owned(),
+                options,
+                multi_select: false,
+                prefill: None,
+                multiline: false,
+            })
+        })
+        .collect()
+}
+
 pub(crate) fn user_message_text(item: &Value) -> Option<String> {
     let text = str_field(item, &["text"]);
     if !text.trim().is_empty() {
@@ -722,6 +769,7 @@ impl ChildStream {
                 // userMessage. Reopen the existing document without inventing
                 // a user prompt or attributing an activity id as a new spawn.
                 return vec![AgentEvent::Steered {
+                    user_message_id: None,
                     assistant_message_id: None,
                     next_assistant_message_id: None,
                 }];
@@ -937,6 +985,41 @@ pub(crate) fn route_child_notification(method: &str) -> ChildRoute {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn async_questions_read_only_async_agent_messages() {
+        // Shape recorded from codex-cli 0.166.0 with
+        // `default_mode_request_user_input` enabled.
+        let item = json!({
+            "type": "agentMessage",
+            "id": "call_4a1e",
+            "text": "这份评测配置的布局编号使用哪种方案？\n- 与 Terra 对齐：0–9、11–20\n- 连续编号：0–19",
+            "phase": "final_answer",
+            "delivery": "async",
+            "questions": [
+                {"title": "这份评测配置的布局编号使用哪种方案？",
+                 "options": ["与 Terra 对齐：0–9、11–20", "连续编号：0–19", "连续编号：0–19", " "]},
+                {"title": "备注？", "options": null},
+                {"title": "  "}
+            ]
+        });
+        let questions = async_questions(&item);
+        assert_eq!(questions.len(), 2);
+        assert_eq!(questions[0].question, "这份评测配置的布局编号使用哪种方案？");
+        assert_eq!(
+            questions[0].options,
+            ["与 Terra 对齐：0–9、11–20", "连续编号：0–19"]
+        );
+        assert!(!questions[0].multi_select);
+        assert_eq!(questions[1].question, "备注？");
+        assert!(questions[1].options.is_empty());
+        assert_ne!(questions[0].id, questions[1].id);
+
+        let mut ordinary = item.clone();
+        ordinary["delivery"] = Value::Null;
+        assert!(async_questions(&ordinary).is_empty());
+        assert!(async_questions(&json!({"type": "agentMessage", "text": "hi"})).is_empty());
+    }
 
     #[test]
     fn reasoning_parts_preserve_chunking_and_existing_paragraph_breaks() {

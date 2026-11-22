@@ -26,6 +26,8 @@ pub struct TranscriptUpdate {
     pub context_usage: Option<zeron_proto::ContextUsage>,
     #[serde(default)]
     pub session_usage: Option<zeron_proto::SessionUsage>,
+    #[serde(default)]
+    pub goal_snapshot: Option<zeron_proto::GoalSnapshot>,
     /// Historical content included in this update, independent of reset/delta
     /// encoding. Omitted on ordinary live updates and by older engines.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -512,10 +514,12 @@ mod context_update_tests {
         let update: TranscriptUpdate = serde_json::from_value(old).unwrap();
         assert_eq!(update.context_usage, None);
         assert_eq!(update.session_usage, None);
+        assert_eq!(update.goal_snapshot, None);
         assert!(update.replay_baseline.is_none());
         let value = serde_json::to_value(TranscriptUpdate {
             frame: TranscriptFrame::reset(&[]),
             replay_baseline: Some(TranscriptBaseline::default()),
+            goal_snapshot: None,
             session_usage: Some(zeron_proto::SessionUsage {
                 input_tokens: Some(100),
                 output_tokens: Some(20),

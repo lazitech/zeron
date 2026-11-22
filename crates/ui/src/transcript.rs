@@ -1762,6 +1762,10 @@ pub fn rows_for_entry(
                             },
                         });
                     }
+                    // A non-blocking question repeats the message text above
+                    // it; the composer offers its options, so no chip.
+                    MessagePart::Input { request_id, .. }
+                        if zeron_proto::is_async_question(request_id) => {}
                     MessagePart::Input {
                         id: part_id,
                         questions,
@@ -11820,6 +11824,7 @@ mod tests {
                                 replay_baseline,
                                 context_usage: None,
                                 session_usage: None,
+                                goal_snapshot: None,
                             },
                             cx,
                         )
@@ -11933,6 +11938,7 @@ mod tests {
                 frame: zeron_doc::TranscriptFrame::reset(&original),
                 context_usage: None,
                 session_usage: None,
+                goal_snapshot: None,
                 replay_baseline: Some(zeron_doc::TranscriptBaseline::capture(&original)),
             })
             .unwrap();
@@ -11946,6 +11952,7 @@ mod tests {
                 frame: zeron_doc::diff_transcript(&original, &changed),
                 context_usage: None,
                 session_usage: None,
+                goal_snapshot: None,
                 replay_baseline: None,
             })
             .unwrap();
@@ -11971,6 +11978,7 @@ mod tests {
                 frame: zeron_doc::TranscriptFrame::Reset { reset: entries },
                 context_usage: None,
                 session_usage: None,
+                goal_snapshot: None,
             };
             let start = Instant::now();
             let prepared = TranscriptPreparation::default().prepare(&update).unwrap();
@@ -12058,6 +12066,7 @@ mod tests {
                                 )),
                                 context_usage: None,
                                 session_usage: None,
+                                goal_snapshot: None,
                             },
                             pending,
                             cx,
@@ -12113,6 +12122,7 @@ mod tests {
                             replay_baseline: None,
                             context_usage: None,
                             session_usage: None,
+                            goal_snapshot: None,
                         },
                         cx,
                     )
@@ -12154,6 +12164,7 @@ mod tests {
                             context_usage: None,
                             replay_baseline: Some(zeron_doc::TranscriptBaseline::capture(&history)),
                             session_usage: None,
+                            goal_snapshot: None,
                         },
                         cx,
                     )
@@ -12166,6 +12177,7 @@ mod tests {
                             context_usage: None,
                             replay_baseline: None,
                             session_usage: None,
+                            goal_snapshot: None,
                         },
                         cx,
                     )
@@ -12202,6 +12214,7 @@ mod tests {
                                 replay_baseline: baseline,
                                 context_usage: None,
                                 session_usage: None,
+                                goal_snapshot: None,
                             },
                             cx,
                         )
@@ -12260,6 +12273,7 @@ mod tests {
                             context_usage: None,
                             replay_baseline: Some(Default::default()),
                             session_usage: None,
+                            goal_snapshot: None,
                         },
                         cx,
                     )
@@ -12279,6 +12293,7 @@ mod tests {
                             context_usage: None,
                             replay_baseline: None,
                             session_usage: None,
+                            goal_snapshot: None,
                         },
                         cx,
                     )
@@ -12314,6 +12329,7 @@ mod tests {
                             context_usage: None,
                             replay_baseline: None,
                             session_usage: None,
+                            goal_snapshot: None,
                         },
                         cx,
                     )
@@ -15063,6 +15079,7 @@ mod tests {
                                         &history,
                                     )),
                                     session_usage: None,
+                                    goal_snapshot: None,
                                 },
                                 cx,
                             )
@@ -15089,6 +15106,7 @@ mod tests {
                                     frame: zeron_doc::diff_transcript(&history, &next),
                                     context_usage: None,
                                     session_usage: None,
+                                    goal_snapshot: None,
                                     // The RPC must retain its opening cutoff when
                                     // publishing subsequent changed-part history.
                                     replay_baseline: Some(zeron_doc::TranscriptBaseline::capture(
@@ -15148,6 +15166,7 @@ mod tests {
                                         &history,
                                     )),
                                     session_usage: None,
+                                    goal_snapshot: None,
                                 },
                                 cx,
                             )
@@ -15159,6 +15178,7 @@ mod tests {
                                     context_usage: None,
                                     replay_baseline: None,
                                     session_usage: None,
+                                    goal_snapshot: None,
                                 },
                                 cx,
                             )
@@ -15212,6 +15232,7 @@ mod tests {
                                         &next_history,
                                     )),
                                     session_usage: None,
+                                    goal_snapshot: None,
                                 },
                                 cx,
                             )
@@ -15317,6 +15338,7 @@ mod tests {
                                         frame,
                                         context_usage: None,
                                         session_usage: None,
+                                        goal_snapshot: None,
                                         replay_baseline: Some(
                                             zeron_doc::TranscriptBaseline::capture(&updated),
                                         ),

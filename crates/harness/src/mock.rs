@@ -1028,6 +1028,7 @@ fn background_run(
                 message = steering.recv() => {
                     let Some(_) = message else { break };
                     let _ = tx.send(AgentEvent::Steered {
+                        user_message_id: None,
                         assistant_message_id: None,
                         next_assistant_message_id: None,
                     });

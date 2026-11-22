@@ -797,6 +797,7 @@ async fn run_session(session: Session) {
                             any_done = false;
                             let prev = std::mem::replace(&mut assistant_message_id, new_message_id());
                             if !send(AgentEvent::Steered {
+                                user_message_id: None,
                                 assistant_message_id: Some(prev),
                                 next_assistant_message_id: Some(assistant_message_id.clone()),
                             }).await { break 'main; }

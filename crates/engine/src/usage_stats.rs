@@ -15,8 +15,14 @@ use zeron_proto::{
 use crate::native_token_usage::TokenUsageEvent;
 use crate::run_journal::JournalRecord;
 
+mod claude_cache;
+
+pub(crate) use claude_cache::ClaudeStatsCache;
+
 const UNKNOWN_AGENT_ID: &str = "unknown";
 const UNKNOWN_AGENT_LABEL: &str = "未知";
+const CLAUDE_AGENT_ID: &str = "claude-code";
+const CLAUDE_AGENT_LABEL: &str = "Claude Code";
 const TREND_WEEKS: usize = 26;
 
 /// One session reduced to the fields needed by Insights. Native ids allow a
@@ -409,6 +415,7 @@ pub(crate) fn build(
     sessions: Vec<UsageSessionInput>,
     mut coverage: UsageCoverage,
     now_ms: i64,
+    claude_cache: Option<ClaudeStatsCache>,
 ) -> UsageStatistics {
     let now = Local
         .timestamp_millis_opt(now_ms)
@@ -434,6 +441,16 @@ pub(crate) fn build(
     let mut hourly = [0u64; 24];
     let mut weekdays = [0u64; 7];
     let mut months = [0u64; 12];
+
+    let claude_sessions = || {
+        sessions
+            .iter()
+            .filter(|session| session.agent_id == CLAUDE_AGENT_ID)
+    };
+    let claude_total =
+        claude_cache.and_then(|cache| cache.lifetime_tokens(claude_sessions(), now_ms));
+    coverage.claude_history_cached = claude_total.is_some();
+    coverage.partial |= claude_total.is_none() && claude_sessions().next().is_some();
 
     totals.sessions = sessions.len() as u64;
     for session in &sessions {
@@ -461,12 +478,14 @@ pub(crate) fn build(
 
         totals.prompts = totals.prompts.saturating_add(session.prompts);
         if let Some(tokens) = session.tokens {
-            totals.has_token_data = true;
-            totals.tokens = totals.tokens.saturating_add(tokens);
-            if known_agent {
-                token_agents.insert(agent_id.to_owned());
-                if let Some(agent) = agent.as_deref_mut() {
-                    add_tokens(agent, tokens);
+            if agent_id != CLAUDE_AGENT_ID || claude_total.is_none() {
+                totals.has_token_data = true;
+                totals.tokens = totals.tokens.saturating_add(tokens);
+                if known_agent {
+                    token_agents.insert(agent_id.to_owned());
+                    if let Some(agent) = agent.as_deref_mut() {
+                        add_tokens(agent, tokens);
+                    }
                 }
             }
 
@@ -607,6 +626,15 @@ pub(crate) fn build(
                 slot.1 = slot.1.saturating_add(1);
             }
         }
+    }
+
+    if let Some(tokens) = claude_total {
+        totals.has_token_data = true;
+        totals.tokens = totals.tokens.saturating_add(tokens);
+        let rank = agent_ranks.entry(CLAUDE_AGENT_ID.to_owned()).or_default();
+        rank.label = CLAUDE_AGENT_LABEL.to_owned();
+        add_tokens(rank, tokens);
+        token_agents.insert(CLAUDE_AGENT_ID.to_owned());
     }
 
     totals.today_tokens = has_today_token_data.then_some(today_tokens);
@@ -1215,7 +1243,7 @@ mod tests {
         let mut undated = session("codex:b:2", "b", long_ago);
         undated.tokens = Some(9_000);
 
-        let stats = build(vec![dated, undated], UsageCoverage::default(), now_ms);
+        let stats = build(vec![dated, undated], UsageCoverage::default(), now_ms, None);
         assert_eq!(stats.totals.tokens, 10_500);
         assert_eq!(stats.totals.today_tokens, Some(500));
         assert_eq!(stats.totals.week_tokens, Some(500));

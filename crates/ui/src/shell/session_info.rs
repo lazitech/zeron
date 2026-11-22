@@ -587,6 +587,8 @@ impl Shell {
         let ports_height = self.viewport_height / 3.0;
         let ports = self.render_session_ports(&chat.id, !docked, ports_height, &theme, cx);
 
+        let goal = self.render_goal_card(docked, max_height, &theme, cx);
+
         // The session and ports cards keep their height; only the lanes give.
         let card = div()
             .w(px(SESSION_CARD_WIDTH))
@@ -635,6 +637,7 @@ impl Shell {
                     )
                 })
                 .child(frosted(card.into_any_element()))
+                .children(goal.map(frosted))
                 .children(ports.map(frosted))
                 .child(frosted(lanes))
                 .into_any_element(),

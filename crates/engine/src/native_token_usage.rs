@@ -6,7 +6,7 @@
 
 mod claude;
 mod codebuddy;
-mod codex;
+pub(crate) mod codex;
 mod dsh;
 mod openclaw;
 mod pi;

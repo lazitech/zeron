@@ -59,6 +59,7 @@ pub fn rebuild_thin_doc(source: &SessionDoc) -> Result<ThinRebuild, DocError> {
     if let Some(usage) = source.session_usage() {
         thin.update_session_usage(usage)?;
     }
+    thin.update_goal_snapshot(source.goal_snapshot().as_ref())?;
     let mut sidecar = Vec::new();
     let entries = source.read_entries()?;
     let entry_count = entries.len();

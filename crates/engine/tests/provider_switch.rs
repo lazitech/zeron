@@ -29,6 +29,8 @@ struct Fake {
     gate: Option<Arc<Notify>>,
     /// Runs left that fail before a session starts (signed out, say).
     failures: Arc<std::sync::atomic::AtomicUsize>,
+    late_goal_on_interrupt: bool,
+    late_goal_sent: Arc<std::sync::atomic::AtomicBool>,
 }
 
 #[async_trait]
@@ -40,7 +42,7 @@ impl Harness for Fake {
         self.name
     }
     fn supports_steering(&self) -> bool {
-        false
+        self.late_goal_on_interrupt
     }
     fn steering_mode(&self) -> SteeringMode {
         SteeringMode::TurnBoundary
@@ -54,7 +56,7 @@ impl Harness for Fake {
     async fn run(
         &self,
         request: RunRequest,
-        _: RunControls,
+        controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         self.seen.lock().unwrap().push((self.id, request));
         let fail = self
@@ -78,6 +80,37 @@ impl Harness for Fake {
         let gate = self.gate.clone();
         let name = self.name;
         let id = self.id;
+        if self.late_goal_on_interrupt {
+            let late_goal_sent = self.late_goal_sent.clone();
+            let start = vec![
+                Ok(AgentEvent::SessionStarted {
+                    harness: id,
+                    model: "m".into(),
+                    tools: vec![],
+                    cwd: "/tmp".into(),
+                    session_id: session.clone(),
+                    assistant_message_id: format!("{name}-a"),
+                }),
+                Ok(AgentEvent::Done {
+                    status: DoneStatus::Completed,
+                    result: None,
+                    error: None,
+                    session_id: Some(session),
+                }),
+            ];
+            let late = futures::stream::once(async move {
+                controls.interrupt.cancelled().await;
+                late_goal_sent.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(AgentEvent::GoalSnapshot { goal: Some(zeron_proto::GoalSnapshot {
+                    objective: "outgoing goal".into(),
+                    status: "paused".into(),
+                    tokens_used: 7,
+                    token_budget: None,
+                    time_used_seconds: 2,
+                }) })
+            });
+            return Ok(futures::stream::iter(start).chain(late).boxed());
+        }
         Ok(futures::stream::once(async move {
             if let Some(gate) = gate {
                 gate.notified().await;
@@ -111,6 +144,22 @@ const CLAUDE: HarnessId = HarnessId::ClaudeCode;
 const CODEX: HarnessId = HarnessId::Codex;
 
 #[tokio::test]
+async fn outgoing_runtime_cannot_restore_its_goal_during_provider_switch() {
+    let rig = rig_with_late_goal(None, 0, true);
+    rig.turn(CLAUDE, "first", "late-u1").await;
+    rig.turn(CODEX, "second", "late-u2").await;
+    let handle = rig.core.doc_host.open("main").unwrap();
+    // The actual send path records the seam before terminating the warm
+    // Codex runtime. It reports its paused goal as it shuts down.
+    rig.core.sessions.note_provider_switch("main", CLAUDE, &handle);
+    let resumed = rig.turn(CLAUDE, "back", "late-u3").await;
+    assert!(rig.late_goal_sent.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(resumed.resume.as_deref(), Some("claude-session"));
+    assert_eq!(handle.doc().goal_snapshot(), None);
+    rig.core.sessions.shutdown().await;
+}
+
+#[tokio::test]
 async fn switching_back_to_an_existing_session_clears_the_other_providers_usage() {
     let rig = rig(None);
     rig.turn(CLAUDE, "first", "usage-u1").await;
@@ -130,9 +179,18 @@ async fn switching_back_to_an_existing_session_clears_the_other_providers_usage(
         .update_context_usage(context.tokens, context.window)
         .unwrap();
     handle.doc().update_session_usage(usage).unwrap();
+    let goal = zeron_proto::GoalSnapshot {
+        objective: "Inspect the server".into(),
+        status: "active".into(),
+        tokens_used: 10,
+        token_budget: None,
+        time_used_seconds: 2,
+    };
+    handle.doc().update_goal_snapshot(Some(&goal)).unwrap();
     rig.turn(CODEX, "same provider", "usage-u3").await;
     assert_eq!(handle.doc().context_usage(), Some(context));
     assert_eq!(handle.doc().session_usage(), Some(usage));
+    assert_eq!(handle.doc().goal_snapshot(), Some(goal));
 
     // Neither fake provider reports usage: the old values must stay cleared
     // even after the resumed turn finishes without replacement snapshots.
@@ -140,6 +198,7 @@ async fn switching_back_to_an_existing_session_clears_the_other_providers_usage(
     assert_eq!(switched.resume.as_deref(), Some("claude-session"));
     assert_eq!(handle.doc().context_usage(), None);
     assert_eq!(handle.doc().session_usage(), None);
+    assert_eq!(handle.doc().goal_snapshot(), None);
     rig.core.sessions.shutdown().await;
 }
 
@@ -147,6 +206,7 @@ struct Rig {
     core: EngineCore,
     seen: Seen,
     gate: Arc<Notify>,
+    late_goal_sent: Arc<std::sync::atomic::AtomicBool>,
     _dir: tempfile::TempDir,
 }
 
@@ -155,9 +215,14 @@ fn rig(gated: Option<HarnessId>) -> Rig {
 }
 
 fn rig_with(gated: Option<HarnessId>, codex_failures: usize) -> Rig {
+    rig_with_late_goal(gated, codex_failures, false)
+}
+
+fn rig_with_late_goal(gated: Option<HarnessId>, codex_failures: usize, late_goal: bool) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let seen: Seen = Arc::default();
     let gate = Arc::new(Notify::new());
+    let late_goal_sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let registry = HarnessRegistry::new();
     for (id, name) in [(CLAUDE, "Claude"), (CODEX, "Codex")] {
         registry.register(Arc::new(Fake {
@@ -170,6 +235,8 @@ fn rig_with(gated: Option<HarnessId>, codex_failures: usize) -> Rig {
             } else {
                 0
             })),
+            late_goal_on_interrupt: id == CODEX && late_goal,
+            late_goal_sent: late_goal_sent.clone(),
         }));
     }
     let core = EngineCore::assemble(dir.path(), Arc::new(registry), CLAUDE, None).unwrap();
@@ -186,6 +253,7 @@ fn rig_with(gated: Option<HarnessId>, codex_failures: usize) -> Rig {
         core,
         seen,
         gate,
+        late_goal_sent,
         _dir: dir,
     }
 }
@@ -484,6 +552,8 @@ async fn a_switch_survives_an_engine_restart_and_a_retried_dispatch_writes_one_s
                 seen: seen.clone(),
                 gate: None,
                 failures: Arc::default(),
+                late_goal_on_interrupt: false,
+                late_goal_sent: Arc::default(),
             }));
         }
         EngineCore::assemble(dir, Arc::new(registry), CLAUDE, None).unwrap()

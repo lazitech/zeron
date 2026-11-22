@@ -222,13 +222,15 @@ mod tests {
     }
     impl Render for DragHost {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let main = self
+            let (main, homepage_wallpaper) = self
                 .shell
                 .update(cx, |shell, cx| shell.render_main(window, 600., 600., cx));
             div()
+                .relative()
                 .flex()
                 .w(px(900.))
                 .h(px(600.))
+                .children(homepage_wallpaper)
                 .child(
                     div()
                         .w(px(280.))

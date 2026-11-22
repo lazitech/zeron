@@ -16,7 +16,7 @@ impl Render for DropHost {
                 .into_any_element();
         }
         self.shell.update(cx, |shell, cx| {
-            let main = shell.render_main(window, 400., 400., cx);
+            let (main, homepage_wallpaper) = shell.render_main(window, 400., 400., cx);
             let right = shell.render_right_pane(window, cx);
             // Tree and search rows stamp the explorer's current origin; the
             // stale source models a drag that outlived its workspace.
@@ -26,8 +26,10 @@ impl Render for DropHost {
                 .and_then(|files| files.read(cx).interaction_origin(cx));
             div()
                 .size_full()
+                .relative()
                 .flex()
                 .flex_col()
+                .children(homepage_wallpaper)
                 .child(div().h(px(40.)).child(shell.render_right_tab_strip(cx)))
                 // Supply the tree/search payload without needing an engine
                 // to enumerate a checkout. Targets and file tabs are real UI.

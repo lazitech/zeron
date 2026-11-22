@@ -222,8 +222,10 @@ pub fn activate_link(
         || activation.web_outcome(false),
         |ui| (ui.handler)(&activation, window, cx),
     );
-    if let LinkOutcome::External(url) = outcome {
-        cx.open_url(&url);
+    match outcome {
+        LinkOutcome::External(url) => cx.open_url(&url),
+        LinkOutcome::Reveal(path) => cx.reveal_path(&path),
+        LinkOutcome::Internal | LinkOutcome::Rejected => {}
     }
 }
 

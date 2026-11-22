@@ -135,6 +135,17 @@ if has "$turnline" '"method":"review/start"'; then
 fi
 
 case "$turnline" in
+*scenario:async-question*)
+  # Shape recorded from codex-cli 0.166.0 (request_user_input_async with
+  # default_mode_request_user_input): the question rides on an agentMessage,
+  # the turn keeps going and closes with another message.
+  emit "{\"id\":$tid,\"result\":{\"turn\":{\"id\":\"t-1\"}}}"
+  emit '{"method":"turn/started","params":{"turn":{"id":"t-1"}}}'
+  emit '{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"call_q1","text":"Which layout?\n- 0-19\n- 1-20","phase":"final_answer","delivery":"async","questions":[{"title":"Which layout?","options":["0-19","1-20"]}]}}}'
+  emit '{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"msg_2","text":"Waiting for your pick.","phase":"final_answer"}}}'
+  emit '{"method":"turn/completed","params":{"turn":{"id":"t-1","status":"completed"}}}'
+  ;;
+
 *scenario:native-skills*)
   for want in '"type":"skill"' '"path":"/repo/a b/SKILL.md"' '[lib.rs](src/lib.rs)'; do
     has "$turnline" "$want" || { fail_turn "$tid" "initial native skill or file path missing"; exit 0; }

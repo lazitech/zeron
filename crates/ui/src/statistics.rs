@@ -214,6 +214,15 @@ impl StatisticsPage {
                 theme,
                 "Token 为模型处理量：输入（含缓存读取与写入）+ 输出。",
             ))
+            .when(stats.coverage.claude_history_cached, |panel| {
+                panel.child(quiet_text(
+                    theme,
+                    "总计含 Claude Code 官方历史汇总；按日期和项目的用量仍来自会话日志。",
+                ))
+            })
+            .when(stats.coverage.partial, |panel| {
+                panel.child(quiet_text(theme, "部分本机来源未能完整统计。"))
+            })
             .into_any_element()
     }
 

@@ -41,9 +41,10 @@ Windows using their in-app renderers. Windows uses the bounded Direct3D
 `BackdropBlur` implementation; native window Acrylic remains independent.
 The preference remains portable even where a particular surface cannot honor blur.
 
-The built-in registry contains 30 variants across 19 families:
+The built-in registry contains 32 variants across 20 families:
 
 - Zeron Light and Dark
+- Lunar Graphite Light and Dark
 - VS Code Light+ and Dark+
 - Catppuccin Latte and Mocha
 - Tokyo Night Light and Tokyo Night
@@ -63,8 +64,8 @@ The built-in registry contains 30 variants across 19 families:
 - Cobalt2
 - Andromeda
 
-Every bundled variant records source URL, exact upstream revision, license, and
-a SHA-256 hash of the resolved curated definition.
+Every bundled variant records a source URL, an upstream revision or locally
+authored version, a license, and a SHA-256 hash of the resolved definition.
 
 Appearance settings keep light and dark choices in ordinary settings rows.
 Each row opens a palette-preview menu, which allows the catalog to grow without

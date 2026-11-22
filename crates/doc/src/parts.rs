@@ -327,6 +327,8 @@ impl MessagePart {
 /// - `ToolResult` marks the matching tool part resolved / errored in place.
 /// - `InputRequested` appends an input part; `InputResolved` marks it resolved and records the
 ///   answers it carries.
+/// - `QuestionsAsked` appends an already-resolved input part whose request id carries the
+///   async-question prefix (answered by the next user message, never by `RespondInput`).
 /// - `Error` and `Done{error}` become visible error parts.
 pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
     match event {
@@ -467,6 +469,29 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
                 });
             }
         }
+        AgentEvent::QuestionsAsked {
+            request_id,
+            questions,
+        } => {
+            // Resolved from birth: nothing waits on it, so neither the run's
+            // pending-input gates nor the end-of-run sweep may touch it. The
+            // composer reads it to offer an answer as a follow-up message.
+            let request_id = if zeron_proto::is_async_question(request_id) {
+                request_id.clone()
+            } else {
+                format!("{}{request_id}", zeron_proto::ASYNC_QUESTION_PREFIX)
+            };
+            let id = format!("in-{request_id}");
+            if !questions.is_empty() && !out.iter().any(|p| p.id() == id) {
+                out.push(MessagePart::Input {
+                    id,
+                    request_id,
+                    questions: questions.clone(),
+                    resolved: true,
+                    answers: None,
+                });
+            }
+        }
         AgentEvent::InputResolved {
             request_id,
             answers,
@@ -561,13 +586,16 @@ pub fn fold_event_into_parts(out: &mut Vec<MessagePart>, event: &AgentEvent) {
         // AvailableCommands feeds the engine's per-harness command cache, not
         // the transcript. UserMessage becomes its own doc ENTRY (the engine's
         // subagent sink writes it), never a part of the assistant message.
+        // Native command results likewise have their own engine-created entry.
         AgentEvent::AssistantMessageCompleted { .. }
         | AgentEvent::Usage { .. }
         | AgentEvent::PlanUsage { .. }
         | AgentEvent::ContextUsage { .. }
         | AgentEvent::ContextUsageSnapshot { .. }
         | AgentEvent::SessionUsage { .. }
+        | AgentEvent::GoalSnapshot { .. }
         | AgentEvent::AvailableCommands { .. }
+        | AgentEvent::NativeCommandResult { .. }
         | AgentEvent::UserMessage { .. } => {}
     }
 }
@@ -776,6 +804,43 @@ mod tests {
     }
 
     #[test]
+    fn native_command_result_does_not_disrupt_active_tool_or_text() {
+        let mut parts = Vec::new();
+        fold_event_into_parts(&mut parts, &text_delta("Before"));
+        fold_event_into_parts(
+            &mut parts,
+            &AgentEvent::ToolCall {
+                id: "t".into(),
+                call: ToolCall::Exec {
+                    command: "test".into(),
+                },
+            },
+        );
+        fold_event_into_parts(
+            &mut parts,
+            &AgentEvent::NativeCommandResult {
+                user_message_id: Some("u".into()),
+                text: "Goal paused".into(),
+                is_error: false,
+            },
+        );
+        fold_event_into_parts(
+            &mut parts,
+            &AgentEvent::ToolResult {
+                id: "t".into(),
+                is_error: false,
+                output: None,
+                diff: None,
+            },
+        );
+        fold_event_into_parts(&mut parts, &text_delta("After"));
+        assert_eq!(parts.len(), 3);
+        assert!(matches!(&parts[0], MessagePart::Text { text, .. } if text == "Before"));
+        assert!(matches!(&parts[1], MessagePart::Tool { id, resolved: true, .. } if id == "t"));
+        assert!(matches!(&parts[2], MessagePart::Text { text, .. } if text == "After"));
+    }
+
+    #[test]
     fn reasoning_deltas_fold_into_their_own_part() {
         let mut parts = Vec::new();
         fold_event_into_parts(
@@ -813,6 +878,40 @@ mod tests {
             &parts[2],
             MessagePart::Reasoning { id, text } if id == "r2" && text == "more"
         ));
+    }
+
+    #[test]
+    fn async_questions_fold_resolved_and_prefixed() {
+        let question = UserInputQuestion {
+            id: "q0".into(),
+            header: "Codex question".into(),
+            question: "Which layout?".into(),
+            options: vec!["A".into(), "B".into()],
+            multi_select: false,
+            prefill: None,
+            multiline: false,
+        };
+        let asked = |request_id: &str, questions: Vec<UserInputQuestion>| {
+            AgentEvent::QuestionsAsked {
+                request_id: request_id.into(),
+                questions,
+            }
+        };
+        let mut parts = Vec::new();
+        fold_event_into_parts(&mut parts, &asked("call_1", vec![question.clone()]));
+        // Replays and empty question lists add nothing.
+        fold_event_into_parts(&mut parts, &asked("call_1", vec![question.clone()]));
+        fold_event_into_parts(&mut parts, &asked("call_2", vec![]));
+        assert_eq!(
+            parts,
+            vec![MessagePart::Input {
+                id: "in-async:call_1".into(),
+                request_id: "async:call_1".into(),
+                questions: vec![question],
+                resolved: true,
+                answers: None,
+            }]
+        );
     }
 
     #[test]
@@ -1374,6 +1473,7 @@ mod tests {
             &AgentEvent::Subagent {
                 parent_tool_use_id: "toolu_sub".into(),
                 event: Box::new(AgentEvent::Steered {
+                    user_message_id: None,
                     assistant_message_id: None,
                     next_assistant_message_id: None,
                 }),

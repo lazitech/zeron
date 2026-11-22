@@ -707,6 +707,7 @@ impl Harness for Warm {
                 let message = steering.recv().await?;
                 seen.lock().unwrap().push((message.prompt, None, true));
                 let mut events = vec![Ok(AgentEvent::Steered {
+                    user_message_id: None,
                     assistant_message_id: None,
                     next_assistant_message_id: Some(uuid::Uuid::new_v4().to_string()),
                 })];

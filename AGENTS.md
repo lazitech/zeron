@@ -93,6 +93,41 @@
   Later upstream updates must follow the requested workflow below, preserving
   personal changes and inspecting the resulting diff. Do not start an upstream
   update without a user request.
+- Personal homepage appearance also includes an optional native ASCII Earth:
+  real NASA land/ocean imagery with EUMETSAT clouds from Live Cloud Maps,
+  three-hour cloud refreshes, a cached/bundled offline snapshot, light/dark ink,
+  and reduced-motion/background pause support. Keep its Appearance controls,
+  source attribution, cache behavior, and original-wallpaper fallback through
+  later upstream merges. See `docs/development/ascii-earth.md`.
+- The current preferred homepage uses full-window lunar photography, including
+  beneath sidebar and title-bar glass that shares the composer's 16px backdrop
+  blur, fill, and subtle border. The two regions must not overlap or retain blur
+  after the homepage photograph leaves. The Appearance wallpaper
+  library provides six selectable NASA LRO and Apollo 16 photographs, cropped
+  without upscaling at 4K or 5760×3240. ASCII Earth remains optional and is
+  disabled in the user's local settings. Preserve the gallery, source credits,
+  full-window composition, original-wallpaper rendering at up to 4096 pixels,
+  resolution-aware cache, and existing 2048-pixel filtered treatments. Source
+  photos and wallpapers are device-local in
+  `~/Pictures/Zeron-Wallpapers/NASA-Moon/`; see
+  `docs/development/lunar-wallpaper.md`.
+- The personal palette includes the original **Lunar Graphite** family, with
+  `lunar-graphite-dark` and `lunar-graphite-light` variants in the built-in
+  registry. Keep its neutral graphite/silver surfaces, readable neutral text,
+  sea-glass accent, and coordinated syntax/terminal colors selectable through
+  Appearance. See `docs/development/lunar-graphite.md`.
+- The personal Codex integration supports native `/goal` creation, status,
+  pause, resume, and clear. Preserve Codex-owned automatic continuation,
+  immediate controls during a turn, independent command-result entries that
+  retain in-flight tool output, and pausing the goal before stopping its
+  runtime. See `docs/development/codex-goals.md`.
+- Codex choice questions use the interactive question panel. Native requests
+  retain their response protocol; non-blocking `request_user_input_async`
+  questions open the panel immediately, even mid-turn under `/goal`, and the
+  answer steers into the running turn; explicit choice lists ending a completed
+  Codex reply also offer selection and custom answers, sent as normal follow-up
+  messages while preserving drafts and staged files. See
+  `docs/development/codex-questions.md`.
 
 ## 以后检查官方更新的完整流程
 
@@ -220,3 +255,31 @@
   See the administrator-free setup in `docs/development/conda.md`.
 - For a requested visual check, activate `zeron-dev` and run `cargo run -p zeron`
   from the repository root.
+  
+  
+  
+## 使用用户的 Chrome 浏览器
+
+### 触发条件
+- 用户说“使用我的浏览器”“使用我的 Chrome”“用已登录的浏览器”
+  或明确指定 chrome-devtools 时，直接使用 chrome-devtools MCP。
+- 其他网页读取方式因登录要求、401/403、验证码、空白页面、
+  正文缺失等原因无法取得任务所需内容时，自动尝试
+  chrome-devtools，利用用户现有 Chrome 的登录状态继续读取。
+- 为完成当前任务而切换到用户浏览器读取，无需再次征求确认。
+- 用户明确限制访问方式时，遵循用户的限制。
+
+### 工具优先级
+- 上述条件成立时，优先使用 chrome-devtools；
+  此规则优先于 agent-browser、agent-reach 等技能的默认工具偏好。
+- 使用用户现有 Chrome 会话，复用其登录状态。
+
+### 操作流程
+- 先调用 list_pages，优先使用与任务相关的现有标签页；
+  没有合适标签页时再用 new_page 打开目标网址。
+- 优先通过 take_snapshot 读取页面，按需点击、导航或截图。
+- 遇到 No page found 等标签页失效错误时，重新 list_pages 后重试。
+- 如果工具未出现在当前列表中，先尝试发现或加载
+  chrome-devtools 工具，再判断其是否不可用。
+- 如果连接失败，或浏览器仍要求人工登录、完成验证码，
+  说明具体阻塞点和需要用户完成的操作。

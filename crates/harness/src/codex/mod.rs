@@ -5,6 +5,7 @@
 //! VERSION PIN: the app-server API is EXPERIMENTAL (`capabilities.
 //! experimentalApi`); this driver is validated against codex-cli 0.153.4 —
 //! imageGeneration additionally follows the 0.154.0 schema (savedPath only).
+//! Goal controls and autonomous continuation follow the 0.166.0 schema.
 //! Revalidate the method/notification surface when bumping past it. A CLI
 //! older than [`MIN_CODEX_VERSION`] is refused up front.
 //!
@@ -65,6 +66,7 @@
 
 pub(crate) mod catalog;
 mod elicitation;
+mod goal;
 mod normalize;
 pub mod npm_repair;
 pub mod realtime;
@@ -791,6 +793,11 @@ impl Harness for CodexHarness {
                 description: "Review uncommitted changes, or supply review instructions".into(),
                 input_hint: Some("optional instructions".into()),
             },
+            SlashCommand {
+                name: "goal".into(),
+                description: "Set or inspect a persistent goal; pause, resume, or clear it".into(),
+                input_hint: Some("objective | pause | resume | clear".into()),
+            },
         ])
     }
 
@@ -859,7 +866,7 @@ impl CodexHarness {
                 .map_err(HarnessError::Io)?,
         );
         // Cached per binary; a fixed test executable is never version-probed.
-        if self.executable.is_none() {
+        let probe_goals = if self.executable.is_none() {
             let probe = exe.clone();
             let version =
                 tokio::task::spawn_blocking(move || crate::executable::binary_version(&probe))
@@ -867,7 +874,10 @@ impl CodexHarness {
                     .ok()
                     .flatten();
             check_codex_version(version.as_ref())?;
-        }
+            version.is_some_and(|version| version >= semver::Version::new(0, 166, 0))
+        } else {
+            false
+        };
         // The sandbox is the access mode's (see [`permissions`]), never the
         // request's own level.
         request.sandbox = permissions(run_access(&request), title_only).1;
@@ -881,6 +891,7 @@ impl CodexHarness {
         tokio::spawn(run_session(Session {
             title_only,
             idle,
+            probe_goals,
             executable: exe,
             child,
             client,
@@ -1124,6 +1135,9 @@ struct Session {
     executable: PathBuf,
     title_only: bool,
     idle: bool,
+    /// The installed CLI is known to support goal snapshots. Older drivers
+    /// remain usable without probing methods their protocol does not have.
+    probe_goals: bool,
     child: Child,
     client: RpcClient,
     incoming: mpsc::Receiver<Incoming>,
@@ -1248,6 +1262,9 @@ fn command_request(
     text: &str,
     thread_id: &str,
 ) -> Result<Option<(&'static str, Value)>, HarnessError> {
+    if let Some(command) = goal::parse(text)? {
+        return Ok(Some(command.request(thread_id)));
+    }
     let decoded = zeron_proto::invocation::invocation_prompt(text);
     let Some((name, args)) = zeron_proto::invocation::leading_command(&decoded) else {
         return Ok(None);
@@ -1263,7 +1280,7 @@ fn command_request(
             })
     {
         return Err(HarnessError::Protocol(
-            "Codex commands cannot include skill selections; send them in a separate prompt".into(),
+            "Codex commands cannot include attachments or skill selections; send them in a separate prompt".into(),
         ));
     }
     match name {
@@ -1288,14 +1305,21 @@ fn command_request(
         | "diff" | "mention" | "mcp" | "skills" | "plan" | "fast" | "logout" | "quit" | "exit"
         | "init" | "rename" | "feedback" | "ps" | "stop" | "clean" | "archive" | "delete" => {
             Err(HarnessError::Protocol(format!(
-                "/{name} is not mapped in Zeron's Codex integration. Available commands: /compact and /review."
+                "/{name} is not mapped in Zeron's Codex integration. Available commands: /compact, /review, and /goal."
             )))
         }
         _ => Ok(None),
     }
 }
 
-async fn start_turn(client: &RpcClient, params: Value) -> Result<String, HarnessError> {
+enum Started {
+    Turn(String),
+    Goal { message: String, active: bool, snapshot: Option<Option<zeron_proto::GoalSnapshot>> },
+}
+
+/// Goal controls have no turn/completed notification. Keep their response
+/// separate from real turns, including the turns Codex starts autonomously.
+async fn start_turn(client: &RpcClient, mut params: Value) -> Result<Started, HarnessError> {
     let text = params
         .pointer("/input/0/text")
         .and_then(Value::as_str)
@@ -1308,12 +1332,71 @@ async fn start_turn(client: &RpcClient, params: Value) -> Result<String, Harness
             .is_some_and(|input| input.len() > 1)
     {
         return Err(HarnessError::Protocol(
-            "Codex commands cannot include skill selections; send them in a separate prompt".into(),
+            "Codex commands cannot include attachments or skill selections; send them in a separate prompt".into(),
         ));
+    }
+    if let Some(command) = goal::parse(text)? {
+        let thread_id = thread_id.to_owned();
+        if command.starts_work() {
+            // A goal can start working as soon as goal/set returns. Apply the
+            // current pickers and permissions before authorizing that work.
+            let settings = params.as_object_mut().expect("turn params");
+            settings.remove("input");
+            // Unlike omission, null clears a previously selected Fast tier.
+            settings.entry("serviceTier").or_insert(Value::Null);
+            goal_rpc(client, "thread/settings/update", params).await?;
+        }
+        let (method, params) = command.request(&thread_id);
+        let result = goal_rpc(client, method, params).await?;
+        let snapshot = if matches!(command, goal::GoalCommand::Clear) {
+            Some(None)
+        } else {
+            goal::snapshot(&result)
+        };
+        let message = match command {
+            goal::GoalCommand::Set { .. } => "Goal set.",
+            goal::GoalCommand::Pause => "Goal paused.",
+            goal::GoalCommand::Resume => "Goal resumed.",
+            goal::GoalCommand::Clear => "Goal cleared.",
+            goal::GoalCommand::Get => "Goal status updated.",
+        };
+        return Ok(Started::Goal {
+            active: result.pointer("/goal/status").and_then(Value::as_str) == Some("active"),
+            message: message.into(),
+            snapshot,
+        });
     }
     let (method, params) = native.unwrap_or(("turn/start", params));
     let started = client.request(method, params).await?;
-    Ok(started["turn"]["id"].as_str().unwrap_or("").to_owned())
+    Ok(Started::Turn(
+        started["turn"]["id"].as_str().unwrap_or("").to_owned(),
+    ))
+}
+
+async fn goal_rpc(client: &RpcClient, method: &str, params: Value) -> Result<Value, HarnessError> {
+    match tokio::time::timeout(Duration::from_secs(10), client.request(method, params)).await {
+        Ok(Ok(result)) => Ok(result),
+        Ok(Err(error)) => {
+            let detail = error.to_string();
+            let lower = detail.to_ascii_lowercase();
+            let hint = if lower.contains("unknown method")
+                || lower.contains("method not found")
+                || lower.contains("unknown variant")
+            {
+                " Update the installed Codex CLI to a version that supports goals."
+            } else if lower.contains("disabled") || lower.contains("not enabled") {
+                " Enable goals with `codex features enable goals`."
+            } else {
+                ""
+            };
+            Err(HarnessError::Protocol(format!(
+                "Codex goal command failed: {detail}.{hint}"
+            )))
+        }
+        Err(_) => Err(HarnessError::Protocol(format!(
+            "Codex goal request timed out: {method}"
+        ))),
+    }
 }
 
 /// What `thread/start` / `thread/resume` reports the thread runs with: the
@@ -1332,6 +1415,7 @@ async fn run_session(session: Session) {
         executable,
         title_only,
         idle,
+        probe_goals,
         mut child,
         mut client,
         mut incoming,
@@ -1729,6 +1813,23 @@ async fn run_session(session: Session) {
     }
 
     let mut router = TurnRouter::default();
+    let mut goal_active = if probe_goals && request.resume.is_some() && !title_only {
+        match goal_rpc(&client, "thread/goal/get", json!({"threadId": thread_id})).await {
+            Ok(snapshot) => {
+                if let Some(goal) = goal::snapshot(&snapshot) {
+                    let _ = send(&event_tx, AgentEvent::GoalSnapshot { goal }).await;
+                }
+                snapshot.pointer("/goal/status").and_then(Value::as_str) == Some("active")
+            }
+            Err(error) => {
+                tracing::debug!(target: "zeron_harness::codex", "goal snapshot unavailable: {error}");
+                false
+            }
+        }
+    } else {
+        false
+    };
+    let mut done_current = idle;
     let _voice_bridge = realtime.map(|controls| {
         realtime::attach(
             client.clone(),
@@ -1740,7 +1841,31 @@ async fn run_session(session: Session) {
     });
     if !idle {
         match start_turn(&client, turn_params(&live, &request.prompt)).await {
-            Ok(id) => router.adopt_started(id),
+            Ok(Started::Turn(id)) => router.adopt_started(id),
+            Ok(Started::Goal { message, active, snapshot }) => {
+                if let Some(goal) = snapshot {
+                    let _ = send(&event_tx, AgentEvent::GoalSnapshot { goal }).await;
+                }
+                goal_active = active;
+                turn.set_background(usize::from(goal_active));
+                done_current = true;
+                if !send(&event_tx, AgentEvent::TextDelta { text: message }).await
+                    || !send(
+                        &event_tx,
+                        AgentEvent::Done {
+                            status: DoneStatus::Completed,
+                            result: None,
+                            error: None,
+                            session_id: Some(thread_id.clone()),
+                        },
+                    )
+                    .await
+                {
+                    client.close_stdin_for_teardown();
+                    shutdown_child(&mut child, kill_grace).await;
+                    return;
+                }
+            }
             Err(e) => {
                 let error = setup_failure(e, &client, &mut child, &stderr_tail).await;
                 let _ = event_tx
@@ -1812,11 +1937,11 @@ async fn run_session(session: Session) {
     // as Interrupted and the app-server stays up for the next turn.
     let mut stopping = false;
     // A Done has been emitted for the turn currently/last in flight.
-    let mut done_current = idle;
-    let mut current_native = command_request(&request.prompt, &thread_id)
-        .ok()
-        .flatten()
-        .is_some();
+    let mut current_native = !done_current
+        && command_request(&request.prompt, &thread_id)
+            .ok()
+            .flatten()
+            .is_some();
     let mut done_after_interrupt = false;
     let mut escalation: Option<tokio::task::JoinHandle<()>> = None;
     // The runtime's process tree when its teardown began (see
@@ -1825,6 +1950,17 @@ async fn run_session(session: Session) {
     let mut torn_down: Vec<crate::process::Tracked> = Vec::new();
 
     'main: loop {
+        // An active goal is work the runtime owns between autonomous turns.
+        // Keep the host's idle reaper from killing its continuation scheduler.
+        turn.set_background(open_commands.len() + usize::from(goal_active));
+        if !steering_open
+            && !goal_active
+            && done_current
+            && router.active.is_none()
+            && queued_steers.is_empty()
+        {
+            break 'main;
+        }
         tokio::select! {
             inc = incoming.recv() => match inc {
                 Some(Incoming::Notification { method, params }) => {
@@ -1855,14 +1991,16 @@ async fn run_session(session: Session) {
                 match method.as_str() {
                     "turn/started" => {
                         let id = turn_id(&params);
-                        // Native voice handoffs start a turn without going through turn/start.
+                        // Native voice handoffs and goals start turns without turn/start.
                         // Publish the boundary before its text/tool deltas reach the parked engine.
                         if done_current && !id.is_empty() && !router.is_completed(&id) {
                             done_current = false;
-                            let (prev, next) = rotate(&mut assistant_message_id);
+                            let (_, next) = rotate(&mut assistant_message_id);
                             if !send(&event_tx, AgentEvent::Steered {
-                                assistant_message_id: Some(prev),
+                                // No user message was consumed by an autonomous turn.
+                                assistant_message_id: None,
                                 next_assistant_message_id: Some(next),
+                                user_message_id: None,
                             }).await {
                                 break 'main;
                             }
@@ -1872,6 +2010,22 @@ async fn run_session(session: Session) {
                             && let Some(active) = router.active.clone()
                         {
                             send_turn_interrupt(&client, &thread_id, active);
+                        }
+                    }
+
+                    "thread/goal/updated" => {
+                        if params["threadId"].as_str() == Some(thread_id.as_str()) {
+                            if let Some(goal) = goal::snapshot(&params) {
+                                goal_active = goal.as_ref().is_some_and(|goal| goal.status == "active");
+                                if !send(&event_tx, AgentEvent::GoalSnapshot { goal }).await { break 'main; }
+                            }
+                        }
+                    }
+
+                    "thread/goal/cleared" => {
+                        if params["threadId"].as_str() == Some(thread_id.as_str()) {
+                            goal_active = false;
+                            if !send(&event_tx, AgentEvent::GoalSnapshot { goal: None }).await { break 'main; }
                         }
                     }
 
@@ -1931,7 +2085,7 @@ async fn run_session(session: Session) {
                                 open_commands.remove(id).is_some()
                             };
                             if changed {
-                                turn.set_background(open_commands.len());
+                                turn.set_background(open_commands.len() + usize::from(goal_active));
                                 publish_background(&turn, &open_commands, router.active.as_deref(), pruning.as_deref());
                             }
                         }
@@ -1947,6 +2101,7 @@ async fn run_session(session: Session) {
                                 if !send(&event_tx, AgentEvent::Steered {
                                     assistant_message_id: Some(prev),
                                     next_assistant_message_id: Some(next),
+                                    user_message_id: None,
                                 }).await {
                                     break 'main;
                                 }
@@ -1979,6 +2134,27 @@ async fn run_session(session: Session) {
                                 if !streamed_text.contains(id)
                                     && !text.is_empty()
                                     && !send(&event_tx, AgentEvent::TextDelta { text: text.into() }).await
+                                {
+                                    break 'main;
+                                }
+                                // `request_user_input_async`: the questions
+                                // ride on the message itself and the turn
+                                // carries on; keep their structure so the
+                                // composer can offer the options.
+                                let questions = normalize::async_questions(item);
+                                if !questions.is_empty()
+                                    && !send(
+                                        &event_tx,
+                                        AgentEvent::QuestionsAsked {
+                                            request_id: format!(
+                                                "{}{}",
+                                                zeron_proto::ASYNC_QUESTION_PREFIX,
+                                                if id.is_empty() { new_message_id() } else { id.to_owned() },
+                                            ),
+                                            questions,
+                                        },
+                                    )
+                                    .await
                                 {
                                     break 'main;
                                 }
@@ -2069,6 +2245,7 @@ async fn run_session(session: Session) {
                             if !send(&event_tx, AgentEvent::Steered {
                                 assistant_message_id: Some(prev),
                                 next_assistant_message_id: Some(next),
+                                user_message_id: None,
                             }).await {
                                 break 'main;
                             }
@@ -2139,12 +2316,14 @@ async fn run_session(session: Session) {
                                 &event_tx,
                                 &mut assistant_message_id,
                                 &mut done_current,
+                                &mut goal_active,
+                                None,
                             )
                             .await
                             {
                                 break 'main;
                             }
-                        } else if !steering_open {
+                        } else if !steering_open && !goal_active {
                             break 'main;
                         }
                     }
@@ -2290,6 +2469,25 @@ async fn run_session(session: Session) {
             steer = steering.recv(), if steering_open && !interrupted => match steer {
                 Some(msg) => {
                     let text = msg.prompt;
+                    // Goal controls are runtime RPCs, not model input. A pause
+                    // must take effect during a long turn, even with queued
+                    // prompts waiting. Confirm its exact user message so the
+                    // engine does not retire an older queued prompt instead.
+                    if !matches!(goal::parse(&text), Ok(None)) {
+                        if let Some(next) = msg.config {
+                            live = *next;
+                        }
+                        let mut params = turn_params(&live, &text);
+                        if let Some(input) = params["input"].as_array_mut() {
+                            input.extend(msg.attachments.iter().map(|path| json!({"type":"localImage", "path":path})));
+                        }
+                        if !steer_as_new_turn(
+                            &client, params, &mut router, &event_tx,
+                            &mut assistant_message_id, &mut done_current,
+                            &mut goal_active, msg.message_id,
+                        ).await { break 'main; }
+                        continue 'main;
+                    }
                     // Native operations run at a turn boundary, never as text
                     // injected into an already running model turn. So does a
                     // changed configuration: `turn/steer` carries no model,
@@ -2339,6 +2537,7 @@ async fn run_session(session: Session) {
                                     if !steer_as_new_turn(
                                         &client, turn_params(&live, &text), &mut router, &event_tx,
                                         &mut assistant_message_id, &mut done_current,
+                                        &mut goal_active, None,
                                     ).await { break 'main; }
                                 }
                             }
@@ -2348,6 +2547,7 @@ async fn run_session(session: Session) {
                         if !steer_as_new_turn(
                             &client, turn_params(&live, &text), &mut router, &event_tx,
                             &mut assistant_message_id, &mut done_current,
+                            &mut goal_active, None,
                         ).await { break 'main; }
                     }
                 }
@@ -2356,7 +2556,7 @@ async fn run_session(session: Session) {
                     // once nothing is in flight — mirrors codex.ts's steer loop
                     // `finish()` on a null take.
                     steering_open = false;
-                    if done_current && router.active.is_none() && queued_steers.is_empty() {
+                    if done_current && !goal_active && router.active.is_none() && queued_steers.is_empty() {
                         break 'main;
                     }
                 }
@@ -2367,6 +2567,31 @@ async fn run_session(session: Session) {
             // turn's end go with it — a stopped turn never continues.
             _ = turn.stop_requested(), if !interrupted => {
                 queued_steers.clear();
+                // Interrupting one turn alone lets Codex's active goal start
+                // another. Pause the scheduler first, keeping the objective.
+                if !goal_active && probe_goals {
+                    // A model may have just created a goal whose notification
+                    // is still queued, including immediately after resume.
+                    if let Ok(snapshot) = goal_rpc(&client, "thread/goal/get", json!({"threadId": thread_id})).await {
+                        goal_active = snapshot.pointer("/goal/status").and_then(Value::as_str) == Some("active");
+                    }
+                }
+                if goal_active {
+                    let (method, params) = goal::GoalCommand::Pause.request(&thread_id);
+                    match goal_rpc(&client, method, params).await {
+                        Ok(result) => {
+                            goal_active = false;
+                            if let Some(goal) = goal::snapshot(&result) {
+                                if !send(&event_tx, AgentEvent::GoalSnapshot { goal }).await { break 'main; }
+                            }
+                        },
+                        Err(error) => {
+                            if !send(&event_tx, AgentEvent::Error {
+                                message: format!("Couldn't pause the Codex goal: {error}"),
+                            }).await { break 'main; }
+                        }
+                    }
+                }
                 match router.active.clone() {
                     Some(active) if !done_current => {
                         stopping = true;
@@ -2420,6 +2645,30 @@ async fn run_session(session: Session) {
             _ = interrupt.cancelled(), if !interrupt_sent => {
                 interrupt_sent = true;
                 interrupted = true;
+                // A persistent goal otherwise survives stopping the runtime
+                // and may start work again when the conversation is resumed.
+                if goal_active || probe_goals {
+                    let pause = async {
+                        if !goal_active {
+                            let snapshot = goal_rpc(&client, "thread/goal/get", json!({"threadId": thread_id})).await?;
+                            if snapshot.pointer("/goal/status").and_then(Value::as_str) != Some("active") {
+                                return Ok(None);
+                            }
+                        }
+                        let (method, params) = goal::GoalCommand::Pause.request(&thread_id);
+                        goal_rpc(&client, method, params).await.map(Some)
+                    };
+                    match tokio::time::timeout(Duration::from_secs(3), pause).await {
+                        Ok(Ok(Some(result))) => {
+                            if let Some(goal) = goal::snapshot(&result) {
+                                let _ = send(&event_tx, AgentEvent::GoalSnapshot { goal }).await;
+                            }
+                        },
+                        Ok(Ok(None)) => {},
+                        Ok(Err(error)) => tracing::warn!(target: "zeron_harness::codex", "couldn't pause goal while stopping: {error}"),
+                        Err(_) => tracing::warn!(target: "zeron_harness::codex", "timed out pausing goal while stopping"),
+                    }
+                }
                 // The runtime is going: so is everything it started.
                 #[cfg(unix)]
                 if let Some(pid) = child.id() {
@@ -2488,7 +2737,7 @@ async fn run_session(session: Session) {
                         }
                         keep
                     });
-                    turn.set_background(open_commands.len());
+                    turn.set_background(open_commands.len() + usize::from(goal_active));
                     if pruning.as_deref() == Some(stopped.as_str()) {
                         pruning = None;
                     }
@@ -2717,9 +2966,9 @@ fn send_turn_interrupt(client: &RpcClient, thread_id: &str, turn: String) {
     });
 }
 
-/// Deliver a steer as a fresh `turn/start` on the same thread (the fallback
-/// leg of the steer race, and the between-turns delivery path). Returns false
-/// when the loop should end (turn/start failed or the consumer hung up).
+/// Deliver a prompt or native command on the same thread. Goal controls can
+/// also run during a turn; their response must not settle that turn.
+/// Returns false when the runtime should end or the consumer hung up.
 async fn steer_as_new_turn(
     client: &RpcClient,
     params: Value,
@@ -2727,9 +2976,20 @@ async fn steer_as_new_turn(
     event_tx: &mpsc::Sender<Result<AgentEvent, HarnessError>>,
     assistant_message_id: &mut String,
     done_current: &mut bool,
+    goal_active: &mut bool,
+    user_message_id: Option<String>,
 ) -> bool {
+    let is_goal = !matches!(
+        goal::parse(
+            params
+                .pointer("/input/0/text")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+        ),
+        Ok(None)
+    );
     match start_turn(client, params).await {
-        Ok(id) => {
+        Ok(Started::Turn(id)) => {
             router.adopt_started(id);
             *done_current = false;
             let (prev, next) = rotate(assistant_message_id);
@@ -2738,10 +2998,76 @@ async fn steer_as_new_turn(
                 AgentEvent::Steered {
                     assistant_message_id: Some(prev),
                     next_assistant_message_id: Some(next),
+                    user_message_id,
                 },
             )
             .await
         }
+        outcome if is_goal => {
+            let (message, error) = match outcome {
+                Ok(Started::Goal { message, active, snapshot }) => {
+                    *goal_active = active;
+                    if let Some(goal) = snapshot {
+                        if !send(event_tx, AgentEvent::GoalSnapshot { goal }).await { return false; }
+                    }
+                    (message, None)
+                }
+                Err(error) => {
+                    let message = error.to_string();
+                    (message.clone(), Some(message))
+                }
+                Ok(Started::Turn(_)) => unreachable!("turns handled above"),
+            };
+            if !*done_current {
+                // A control response belongs to its own entry. Splitting the
+                // current segment would orphan any still-running tool calls.
+                return send(
+                    event_tx,
+                    AgentEvent::NativeCommandResult {
+                        user_message_id,
+                        text: message,
+                        is_error: error.is_some(),
+                    },
+                )
+                .await;
+            }
+            let (prev, next) = rotate(assistant_message_id);
+            if !send(
+                event_tx,
+                AgentEvent::Steered {
+                    assistant_message_id: Some(prev),
+                    next_assistant_message_id: Some(next),
+                    user_message_id,
+                },
+            )
+            .await
+            {
+                return false;
+            }
+            if !send(event_tx, AgentEvent::TextDelta { text: message }).await {
+                return false;
+            }
+            // A control response does not complete the actual running turn.
+            // At idle it is a complete interaction in its own right.
+            if *done_current {
+                return send(
+                    event_tx,
+                    AgentEvent::Done {
+                        status: if error.is_some() {
+                            DoneStatus::Errored
+                        } else {
+                            DoneStatus::Completed
+                        },
+                        result: None,
+                        error,
+                        session_id: None,
+                    },
+                )
+                .await;
+            }
+            true
+        }
+        Ok(Started::Goal { .. }) => unreachable!("goal commands handled above"),
         Err(e) => {
             let _ = send(
                 event_tx,

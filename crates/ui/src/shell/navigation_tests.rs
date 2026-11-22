@@ -18,12 +18,14 @@ impl Render for NavigationHost {
             window.defer(cx, move |window, cx| {
                 restore_mounted_focus(&root, &preferred, &neutral, window, cx);
             });
-            let main = shell.render_main(window, 400., 400., cx);
+            let (main, homepage_wallpaper) = shell.render_main(window, 400., 400., cx);
             let right = shell.render_right_pane(window, cx);
             div()
                 .size_full()
+                .relative()
                 .flex()
                 .flex_col()
+                .children(homepage_wallpaper)
                 .track_focus(&shell.shortcut_focus)
                 .child(div().track_focus(&shell.unfocused))
                 .on_action(cx.listener(|shell, _: &NextSession, window, cx| {

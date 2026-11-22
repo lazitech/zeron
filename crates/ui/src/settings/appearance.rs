@@ -109,16 +109,10 @@ fn background_zoom_at_x(bounds: Bounds<Pixels>, x: Pixels) -> f32 {
 
 fn background_preview_size(
     viewport: gpui::Size<Pixels>,
-    sidebar_width: f32,
-    sidebar_collapsed: bool,
+    _sidebar_width: f32,
+    _sidebar_collapsed: bool,
 ) -> gpui::Size<Pixels> {
-    let hero_width = (f32::from(viewport.width)
-        - if sidebar_collapsed {
-            0.0
-        } else {
-            sidebar_width
-        })
-    .max(1.0);
+    let hero_width = f32::from(viewport.width).max(1.0);
     let hero_height =
         crate::shell::new_thread_background_height(f32::from(viewport.height)).max(1.0);
     let max_width = (f32::from(viewport.width) - 84.0).clamp(1.0, 556.0);
@@ -343,6 +337,7 @@ pub struct AppearancePage {
     review_entry: Option<String>,
     library_error: Option<SharedString>,
     background_error: Option<SharedString>,
+    wallpaper_library_error: Option<SharedString>,
 }
 
 impl AppearancePage {
@@ -729,6 +724,7 @@ impl AppearancePage {
             review_entry: None,
             library_error: None,
             background_error: None,
+            wallpaper_library_error: None,
         }
     }
 
@@ -1140,6 +1136,7 @@ impl AppearancePage {
 
     fn random_wallpaper(&mut self, cx: &mut Context<Self>) {
         self.background_error = None;
+        self.wallpaper_library_error = None;
         let task = crate::settings::wallpaper::randomize(cx);
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -1149,6 +1146,13 @@ impl AppearancePage {
             });
         })
         .detach();
+    }
+
+    fn select_wallpaper_library_entry(&mut self, path: &Path, cx: &mut Context<Self>) {
+        self.wallpaper_library_error = crate::settings::wallpaper_library::select(path, cx)
+            .err()
+            .map(SharedString::from);
+        cx.notify();
     }
 
     pub(crate) fn choose_wallpaper_folder(&mut self, cx: &mut Context<Self>) {
@@ -3473,6 +3477,252 @@ impl AppearancePage {
             .into_any_element()
     }
 
+    fn render_wallpaper_library(
+        &mut self,
+        theme: &Theme,
+        selected_path: Option<&Path>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use crate::settings::wallpaper_library::LibraryView;
+
+        let view = crate::settings::wallpaper_library::current(cx);
+        let has_folder = !matches!(view, LibraryView::NoFolder);
+        let mut contents = div().w_full().flex().flex_col().gap(px(10.0));
+        match view {
+            LibraryView::NoFolder => {
+                contents = contents.child(
+                    div()
+                        .text_size(typography::ui_rems(12.0))
+                        .text_color(theme.text_muted)
+                        .child("Choose a wallpaper folder to see its images."),
+                );
+            }
+            LibraryView::Loading => {
+                contents = contents.child(
+                    div()
+                        .text_size(typography::ui_rems(12.0))
+                        .text_color(theme.text_muted)
+                        .child("Loading wallpapers..."),
+                );
+            }
+            LibraryView::Failed(message) => {
+                contents = contents.child(
+                    div()
+                        .text_size(typography::ui_rems(12.0))
+                        .text_color(theme.danger)
+                        .child(SharedString::from(message)),
+                );
+            }
+            LibraryView::Ready(entries) if entries.is_empty() => {
+                contents = contents.child(
+                    div()
+                        .text_size(typography::ui_rems(12.0))
+                        .text_color(theme.text_muted)
+                        .child("No wallpaper images found in this folder."),
+                );
+            }
+            LibraryView::Ready(entries) => {
+                let tiles = entries.into_iter().enumerate().map(|(index, entry)| {
+                    let selected = selected_path == Some(entry.path.as_path());
+                    let label = format!("Select {}", entry.title);
+                    let resolution = format!("{} × {}", entry.width, entry.height);
+                    let credit = entry.credit.filter(|value| !value.trim().is_empty());
+                    let tooltip = match &credit {
+                        Some(credit) => format!("{}\n{}\n{}", entry.title, resolution, credit),
+                        None => format!("{}\n{}", entry.title, resolution),
+                    };
+                    let path = entry.path;
+                    let source_url = entry.source_url.filter(|source| {
+                        url::Url::parse(source)
+                            .is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
+                    });
+                    let tile = div()
+                        .id(SharedString::from(format!(
+                            "wallpaper-library-item-{index}"
+                        )))
+                        .w_full()
+                        .p(px(4.0))
+                        .rounded(px(8.0))
+                        .border_2()
+                        .border_color(if selected {
+                            theme.accent
+                        } else {
+                            gpui::transparent_black()
+                        })
+                        .hover(|style| style.bg(theme.surface_raised_hover))
+                        .cursor_pointer()
+                        .tab_index(0)
+                        .role(gpui::Role::Button)
+                        .aria_label(label)
+                        .aria_toggled(if selected {
+                            gpui::Toggled::True
+                        } else {
+                            gpui::Toggled::False
+                        })
+                        .focus_visible(|style| style.border_color(theme.accent).opacity(1.0))
+                        .tooltip(widgets::text_tooltip(tooltip))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.select_wallpaper_library_entry(&path, cx);
+                        }))
+                        .child(
+                            div()
+                                .relative()
+                                .w_full()
+                                .aspect_ratio(16.0 / 9.0)
+                                .overflow_hidden()
+                                .rounded(px(4.0))
+                                .bg(theme.wash(0.08))
+                                .child(
+                                    img(entry.thumbnail)
+                                        .size_full()
+                                        .object_fit(ObjectFit::Cover),
+                                )
+                                .when(selected, |preview| {
+                                    preview.child(
+                                        div()
+                                            .absolute()
+                                            .top(px(6.0))
+                                            .right(px(6.0))
+                                            .size(px(20.0))
+                                            .rounded_full()
+                                            .bg(theme.accent)
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(
+                                                icons::icon(icons::CHECK)
+                                                    .size(px(13.0))
+                                                    .text_color(theme.bg),
+                                            ),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .mt(px(6.0))
+                                .min_w_0()
+                                .truncate()
+                                .text_size(typography::ui_rems(12.0))
+                                .line_height(typography::ui_rems(16.0))
+                                .text_color(theme.text)
+                                .child(SharedString::from(entry.title)),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(typography::ui_rems(10.5))
+                                .line_height(typography::ui_rems(14.0))
+                                .text_color(theme.text_muted)
+                                .child(SharedString::from(resolution)),
+                        )
+                        .when_some(credit, |tile, credit| {
+                            tile.child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(typography::ui_rems(10.5))
+                                    .line_height(typography::ui_rems(14.0))
+                                    .text_color(theme.text_muted)
+                                    .child(SharedString::from(credit)),
+                            )
+                        });
+                    div()
+                        .w(px(196.0))
+                        .max_w_full()
+                        .flex_none()
+                        .child(tile)
+                        .when_some(source_url, |tile, source_url| {
+                            tile.child(
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "wallpaper-library-source-{index}"
+                                    )))
+                                    .ml(px(6.0))
+                                    .rounded(px(4.0))
+                                    .border_1()
+                                    .border_color(gpui::transparent_black())
+                                    .text_size(typography::ui_rems(11.0))
+                                    .text_color(theme.accent)
+                                    .cursor_pointer()
+                                    .tab_index(0)
+                                    .role(gpui::Role::Link)
+                                    .aria_label("Open wallpaper source")
+                                    .focus_visible(|style| style.border_color(theme.accent))
+                                    .tooltip(widgets::text_tooltip("Open wallpaper source"))
+                                    .on_click(move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        cx.open_url(&source_url);
+                                    })
+                                    .child("Source"),
+                            )
+                        })
+                        .into_any_element()
+                });
+                contents = contents.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(8.0))
+                        .children(tiles),
+                );
+            }
+        }
+        if let Some(error) = &self.wallpaper_library_error {
+            contents = contents.child(
+                div()
+                    .text_size(typography::ui_rems(12.0))
+                    .text_color(theme.danger)
+                    .child(error.clone()),
+            );
+        }
+
+        widgets::card_row(theme, false)
+            .flex_col()
+            .items_start()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(widgets::row_title(theme, "Wallpaper library"))
+                    .when(has_folder, |header| {
+                        header.child(
+                            div()
+                                .id("wallpaper-library-refresh")
+                                .size(px(28.0))
+                                .rounded(px(6.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(|style| style.bg(theme.surface_raised_hover))
+                                .tab_index(0)
+                                .role(gpui::Role::Button)
+                                .aria_label("Refresh wallpaper library")
+                                .focus_visible(|style| style.border_2().border_color(theme.accent))
+                                .tooltip(widgets::text_tooltip("Refresh wallpaper library"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.wallpaper_library_error = None;
+                                    crate::settings::wallpaper_library::refresh(cx);
+                                    cx.notify();
+                                }))
+                                .child(
+                                    icons::icon(icons::REFRESH)
+                                        .size(px(16.0))
+                                        .text_color(theme.text_muted),
+                                ),
+                        )
+                    }),
+            )
+            .child(contents)
+            .search_anchor(SettingId::WallpaperLibrary)
+            .into_any_element()
+    }
+
     fn render_theme_library_rows(
         &mut self,
         theme: &Theme,
@@ -3908,6 +4158,15 @@ impl Render for AppearancePage {
                 .search_anchor(SettingId::WallpaperFolder)
                 .into_any_element(),
         );
+        settings_rows.push(self.render_wallpaper_library(
+            &theme,
+            if wallpaper_settings.ascii_earth_enabled {
+                None
+            } else {
+                wallpaper_settings.wallpaper_source.as_deref()
+            },
+            cx,
+        ));
         if background_available {
             use crate::settings::NewThreadBackgroundEffect;
             let effect_control = widgets::select(
@@ -3952,6 +4211,92 @@ impl Render for AppearancePage {
                     )
                     .child(effect_control)
                     .search_anchor(SettingId::BackgroundEffect)
+                    .into_any_element(),
+            );
+        }
+        let ascii_earth_enabled = wallpaper_settings.ascii_earth_enabled;
+        settings_rows.push(
+            widgets::card_row(&theme, false)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(160.0))
+                        .child(widgets::row_title(&theme, "ASCII Earth"))
+                        .child(widgets::meta_line(
+                            &theme,
+                            vec![div()
+                                .child("A slowly rotating globe with real land and satellite clouds.")
+                                .into_any_element()],
+                        )),
+                )
+                .child(
+                    widgets::toggle_switch(&theme, ascii_earth_enabled, "ascii-earth")
+                        .id("ascii-earth-toggle")
+                        .tab_index(0)
+                        .role(gpui::Role::Switch)
+                        .aria_label("ASCII Earth")
+                        .focus_visible(|s| s.border_2().border_color(theme.accent))
+                        .cursor_pointer()
+                        .aria_toggled(if ascii_earth_enabled {
+                            gpui::Toggled::True
+                        } else {
+                            gpui::Toggled::False
+                        })
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            crate::settings::set_ascii_earth_enabled(!ascii_earth_enabled, cx);
+                            cx.notify();
+                        })),
+                )
+                .search_anchor(SettingId::AsciiEarth)
+                .into_any_element(),
+        );
+        if ascii_earth_enabled {
+            let ascii_earth_live = wallpaper_settings.ascii_earth_live;
+            settings_rows.push(
+                widgets::card_row(&theme, false)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(160.0))
+                            .child(widgets::row_title(&theme, "Live cloud updates"))
+                            .child(widgets::meta_line(
+                                &theme,
+                                vec![div()
+                                    .child("Refresh the global cloud map every three hours. Keeps the latest image offline.")
+                                    .into_any_element()],
+                            ))
+                            .child(widgets::meta_line(
+                                &theme,
+                                vec![div()
+                                    .child(SharedString::from(crate::ascii_earth::source_label(cx)))
+                                    .into_any_element()],
+                            ))
+                            .child(widgets::meta_line(
+                                &theme,
+                                vec![div()
+                                    .child("NASA / Live Cloud Maps · Contains modified EUMETSAT data")
+                                    .into_any_element()],
+                            )),
+                    )
+                    .child(
+                        widgets::toggle_switch(&theme, ascii_earth_live, "ascii-earth-live")
+                            .id("ascii-earth-live-toggle")
+                            .tab_index(0)
+                            .role(gpui::Role::Switch)
+                            .aria_label("Live cloud updates")
+                            .focus_visible(|s| s.border_2().border_color(theme.accent))
+                            .cursor_pointer()
+                            .aria_toggled(if ascii_earth_live {
+                                gpui::Toggled::True
+                            } else {
+                                gpui::Toggled::False
+                            })
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                crate::settings::set_ascii_earth_live(!ascii_earth_live, cx);
+                                cx.notify();
+                            })),
+                    )
+                    .search_anchor(SettingId::AsciiEarthLive)
                     .into_any_element(),
             );
         }
@@ -4427,14 +4772,14 @@ mod tests {
     }
 
     #[test]
-    fn background_preview_matches_the_runtime_hero_aspect_ratio() {
+    fn background_preview_matches_the_full_window_aspect_ratio() {
         for viewport in [
             gpui::size(px(1440.0), px(900.0)),
             gpui::size(px(800.0), px(1200.0)),
         ] {
             for collapsed in [false, true] {
                 let preview = background_preview_size(viewport, 260.0, collapsed);
-                let hero_width = f32::from(viewport.width) - if collapsed { 0.0 } else { 260.0 };
+                let hero_width = f32::from(viewport.width);
                 let hero_height =
                     crate::shell::new_thread_background_height(f32::from(viewport.height));
                 let aspect = f32::from(preview.width) / f32::from(preview.height);
@@ -4506,11 +4851,11 @@ mod tests {
             registry
                 .variants_for(zeron_theme::Appearance::Light)
                 .count(),
-            10
+            11
         );
         assert_eq!(
             registry.variants_for(zeron_theme::Appearance::Dark).count(),
-            20
+            21
         );
     }
 

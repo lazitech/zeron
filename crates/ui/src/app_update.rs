@@ -360,8 +360,12 @@ impl AppUpdate {
     }
 
     /// The sidebar strip for the current state: `None` while there is
-    /// nothing newer (or the advisory was dismissed for this version).
+    /// nothing newer, this is an unmanaged build, or the advisory was dismissed
+    /// for this version. Personal source builds are updated manually.
     pub fn strip(&self) -> Option<(SharedString, StripAction)> {
+        if matches!(self.install, InstallKind::Unmanaged) {
+            return None;
+        }
         let latest = self.available()?;
         if self.dismissed.as_deref() == Some(latest) {
             return None;

@@ -4229,6 +4229,9 @@ impl Pickers {
     /// edge.
     pub fn render_new_thread_target_selectors(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = Theme::of(cx).clone();
+        let ui_settings = crate::settings::current(cx);
+        let photo_backed = ui_settings.new_thread_composer_background.is_some()
+            && !ui_settings.ascii_earth_enabled;
         let closing = (self.open.closing_since(), self.menu_geometry().below);
         let mut overlay: Option<(PickerKind, AnyElement)> = match self.mounted_kind() {
             Some(PickerKind::Space) => {
@@ -4299,6 +4302,9 @@ impl Pickers {
             .flex_row()
             .items_center()
             .gap(px(4.0))
+            .when(photo_backed, |cluster| {
+                cluster.rounded(px(7.0)).bg(theme.glass_overlay())
+            })
             .child(attach_overlay_end(
                 project_chip,
                 &mut overlay,

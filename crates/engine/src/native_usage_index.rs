@@ -18,6 +18,8 @@ use sha2::{Digest, Sha256};
 use wake_core::adapters::{AgentAdapter, create_adapters};
 use wake_core::models::{Role, SessionFileRef};
 
+mod codex;
+
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS native_sessions (
     key                    TEXT PRIMARY KEY,
@@ -201,8 +203,13 @@ impl NativeUsageIndex {
                 ..NativeAdapterCoverage::default()
             };
 
-            let refs = match check_adapter_roots(&roots).and_then(|()| adapter.list_session_files())
-            {
+            let refs = match check_adapter_roots(&roots).and_then(|()| {
+                let mut refs = adapter.list_session_files()?;
+                if source == "codex" {
+                    refs.extend(codex::compressed_files(&roots)?);
+                }
+                Ok(refs)
+            }) {
                 Ok(refs) if refs.is_empty() => {
                     let cached = cached_summaries_for_roots(&existing, &source, &roots, true);
                     if cached.is_empty() {
@@ -256,13 +263,19 @@ impl NativeUsageIndex {
                     coverage.reused_sessions = coverage.reused_sessions.saturating_add(1);
                     summary
                 } else {
-                    match parse_summary(adapter.as_ref(), &file_ref, &fingerprint) {
-                        Ok(summary) => {
+                    let parsed = if source == "codex" && file_ref.file_path.ends_with(".zst") {
+                        codex::parse_summary(&file_ref, &fingerprint, &roots)
+                    } else {
+                        parse_summary(adapter.as_ref(), &file_ref, &fingerprint).map(Some)
+                    };
+                    match parsed {
+                        Ok(Some(summary)) => {
                             adapter_coverage.parsed_sessions =
                                 adapter_coverage.parsed_sessions.saturating_add(1);
                             coverage.parsed_sessions = coverage.parsed_sessions.saturating_add(1);
                             summary
                         }
+                        Ok(None) => continue,
                         Err(error) => {
                             adapter_coverage.failed_files =
                                 adapter_coverage.failed_files.saturating_add(1);
@@ -570,7 +583,14 @@ fn insert_candidate(
     candidates: &mut BTreeMap<String, NativeSessionSummary>,
     candidate: NativeSessionSummary,
 ) {
-    let replace = candidates.get(&candidate.key).is_none_or(|current| {
+    // Codex thread UUIDs survive compression, moves and forks (which get new
+    // UUIDs), even if two copies infer different creation timestamps.
+    let key = if candidate.agent == "codex" && uuid::Uuid::parse_str(&candidate.native_id).is_ok() {
+        format!("codex:{}", candidate.native_id)
+    } else {
+        candidate.key.clone()
+    };
+    let replace = candidates.get(&key).is_none_or(|current| {
         (current.archived && !candidate.archived)
             || (current.archived == candidate.archived
                 && candidate
@@ -582,7 +602,7 @@ fn insert_candidate(
                     .is_gt())
     });
     if replace {
-        candidates.insert(candidate.key.clone(), candidate);
+        candidates.insert(key, candidate);
     }
 }
 

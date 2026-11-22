@@ -129,6 +129,9 @@ pub struct UsageCoverage {
     pub token_parse_failures: u64,
     /// Some supported agents do not record token counts in their local history.
     pub agents_without_token_data: u64,
+    /// The all-time total includes Claude Code's own historical aggregate.
+    /// That aggregate cannot be attributed to local dates or projects.
+    pub claude_history_cached: bool,
     /// Most recent successful or partial local index refresh.
     pub last_scanned_at_ms: i64,
 }

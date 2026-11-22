@@ -16,8 +16,8 @@ impl LinkTarget {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkAction {
-    /// Normal click or keyboard activation; the user's persisted preference
-    /// decides whether this routes internally or externally.
+    /// Preference-based activation for previews and programmatic callers.
+    /// Transcript clicks explicitly choose Internal or External instead.
     Primary,
     /// Explicit "Open in Zeron" context-menu action.
     Internal,
@@ -28,6 +28,8 @@ pub enum LinkAction {
 pub enum LinkOutcome {
     Internal,
     External(String),
+    /// Reveal a local file in the system file manager.
+    Reveal(std::path::PathBuf),
     Rejected,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]

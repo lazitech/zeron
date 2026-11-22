@@ -1475,6 +1475,7 @@ async fn run_session(session: Session) {
                             pending_steers.pop_front();
                             let (prev, next) = norm.rotate_for_steer();
                             if event_tx.send(Ok(AgentEvent::Steered {
+                                user_message_id: None,
                                 assistant_message_id: Some(prev), next_assistant_message_id: Some(next),
                             })).await.is_err() { break 'main; }
                         }
@@ -1766,6 +1767,7 @@ async fn run_session(session: Session) {
                 while pending_steers.pop_front().is_some() {
                     let (prev, next) = norm.rotate_for_steer();
                     if event_tx.send(Ok(AgentEvent::Steered {
+                        user_message_id: None,
                         assistant_message_id: Some(prev), next_assistant_message_id: Some(next),
                     })).await.is_err() { break 'main; }
                 }

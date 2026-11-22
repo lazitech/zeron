@@ -18,6 +18,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             frame: zeron_doc::TranscriptFrame::reset(&tail),
             context_usage: doc.context_usage(),
             session_usage: doc.session_usage(),
+            goal_snapshot: None,
             replay_baseline: Some(zeron_doc::TranscriptBaseline::capture(&tail)),
         };
         let tail_wire = serde_json::to_vec(&serde_json::to_value(preview)?)?;
@@ -55,6 +56,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             frame: zeron_doc::TranscriptFrame::reset(&entries),
             context_usage: doc.context_usage(),
             session_usage: doc.session_usage(),
+            goal_snapshot: None,
             replay_baseline: Some(zeron_doc::TranscriptBaseline::capture(&entries)),
         };
         let value = serde_json::to_value(update)?;

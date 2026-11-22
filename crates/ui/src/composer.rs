@@ -527,6 +527,27 @@ pub fn composer_has_content(text: &str, attachments: usize, comments: usize) -> 
     !text.trim().is_empty() || attachments > 0 || comments > 0
 }
 
+fn codex_goal_command(harness: Option<HarnessId>, text: &str) -> bool {
+    harness == Some(HarnessId::Codex)
+        && zeron_proto::invocation::leading_command(&zeron_proto::invocation::invocation_prompt(
+            text,
+        ))
+        .is_some_and(|(name, _)| name == "goal")
+}
+
+fn prompt_button_mode(
+    run_live: bool,
+    has_content: bool,
+    harness: Option<HarnessId>,
+    text: &str,
+) -> SendButtonMode {
+    if run_live && codex_goal_command(harness, text) {
+        SendButtonMode::Send
+    } else {
+        send_button_mode(run_live, has_content)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ModifiedSubmitTarget {
     SubmitContent,
@@ -763,6 +784,9 @@ pub struct Wizard {
     pub page: usize,
     picked: Vec<Vec<usize>>,
     typed: Vec<String>,
+    /// Plain-text choices have no parked provider request. Their answer is
+    /// a normal follow-up message, scoped to this completed assistant entry.
+    reply_to: Option<String>,
 }
 
 impl Wizard {
@@ -778,6 +802,7 @@ impl Wizard {
             page: 0,
             picked: vec![Vec::new(); n],
             typed,
+            reply_to: None,
         }
     }
 
@@ -891,6 +916,27 @@ impl Wizard {
             })
             .collect()
     }
+}
+
+/// Native requests always take precedence. Codex's non-blocking
+/// `request_user_input_async` question is offered as soon as it arrives, even
+/// while Codex keeps working (its answer steers into the running turn); a
+/// plain-text choice list is offered only after Codex has finished.
+fn pending_question(
+    transcript: &[SessionMessageEntry],
+    harness: Option<HarnessId>,
+    run_live: bool,
+) -> Option<Wizard> {
+    if let Some((request_id, questions)) = pending_input_request(transcript) {
+        return Some(Wizard::new(request_id, questions));
+    }
+    if harness != Some(HarnessId::Codex) {
+        return None;
+    }
+    let followup = crate::text_choice::pending_followup_question(transcript, run_live)?;
+    let mut wizard = Wizard::new(followup.request_id, followup.questions);
+    wizard.reply_to = Some(followup.message_id);
+    Some(wizard)
 }
 
 // ---------------------------------------------------------------------------
@@ -1800,6 +1846,9 @@ fn input_bindings(context: &'static str) -> Vec<KeyBinding> {
         bindings.push(KeyBinding::new(&format!("{prefix}-x"), Cut, ctx));
         bindings.push(KeyBinding::new(&format!("{prefix}-v"), Paste, ctx));
     }
+    // Linux dictation tools such as OpenWhispr inject this paste shortcut.
+    #[cfg(not(target_os = "macos"))]
+    bindings.push(KeyBinding::new("shift-insert", Paste, ctx));
     bindings
 }
 
@@ -1898,6 +1947,8 @@ pub fn init(cx: &mut App, send_behavior: ComposerSendBehavior) {
         palette_bindings.push(KeyBinding::new(&format!("{prefix}-z"), Undo, palette));
         palette_bindings.push(KeyBinding::new(&format!("shift-{prefix}-z"), Redo, palette));
     }
+    #[cfg(not(target_os = "macos"))]
+    palette_bindings.push(KeyBinding::new("shift-insert", Paste, palette));
     cx.bind_keys(palette_bindings);
     cx.bind_keys(generic_bindings);
     cx.bind_keys(message_bindings);
@@ -5569,11 +5620,14 @@ impl Render for ComposerInput {
         } else {
             theme
         };
-        let text_color = if self.content.is_empty() {
-            theme.text_faint
-        } else {
-            theme.text
-        };
+        // The faint tone targets an opaque canvas. Light frost can sit over
+        // dark imagery, so its placeholder needs the normal text contrast.
+        let text_color =
+            if self.content.is_empty() && !(theme.is_frost() && theme.appearance.is_light()) {
+                theme.text_faint
+            } else {
+                theme.text
+            };
         div()
             .id(("composer-input", cx.entity_id()))
             .role(self.accessibility_role)
@@ -6370,6 +6424,8 @@ pub struct Composer {
     /// visible trace of a failed send (2026-08-19).
     failure_key: Option<String>,
     wizard: Option<Wizard>,
+    /// Failed text replies remain editable after navigating away and back.
+    text_reply_retries: HashMap<String, Wizard>,
     wizard_focus: FocusHandle,
     /// Requests already answered locally (suppresses the panel until the doc
     /// frame marks them resolved).
@@ -6683,6 +6739,7 @@ impl Composer {
             launching_new_chat: false,
             failure: None,
             wizard: None,
+            text_reply_retries: HashMap::new(),
             wizard_focus: cx.focus_handle(),
             answered_requests: HashSet::new(),
             failure_key: None,
@@ -8856,11 +8913,21 @@ impl Composer {
             .retain(|chat_id, _| self.interrupting.contains(chat_id));
 
         let editing_id = self.editing_queued.clone();
+        let harness = self.pickers.read(cx).resolved(cx).harness;
         let (key, pending, edited_row_exists) = {
             let s = self.state.read(cx);
             (
                 s.selected_chat.clone().unwrap_or_default(),
-                pending_input_request(&s.transcript),
+                pending_question(
+                    &s.transcript,
+                    harness,
+                    s.selected_chat.as_deref().is_some_and(|chat_id| {
+                        matches!(
+                            s.indicator_for(chat_id, crate::state::clock_now()),
+                            Indicator::Working | Indicator::AwaitingInput
+                        )
+                    }),
+                ),
                 editing_id
                     .as_ref()
                     .is_none_or(|id| s.queue.iter().any(|item| item.id == *id)),
@@ -8978,12 +9045,17 @@ impl Composer {
         }
         // Question panel lifecycle (wizard state cached per request id).
         match pending {
-            Some((request_id, questions)) if !self.answered_requests.contains(&request_id) => {
+            Some(pending) if !self.answered_requests.contains(&pending.request_id) => {
                 let same = self
                     .wizard
                     .as_ref()
-                    .is_some_and(|w| w.request_id == request_id);
+                    .is_some_and(|w| w.request_id == pending.request_id);
                 if !same {
+                    let pending = self
+                        .text_reply_retries
+                        .remove(&self.current_key)
+                        .filter(|retry| retry.request_id == pending.request_id)
+                        .unwrap_or(pending);
                     self.input.update(cx, |input, _| input.cancel_dictation());
                     if self.wizard.is_none() {
                         self.drafts.insert(
@@ -8992,11 +9064,8 @@ impl Composer {
                         );
                     }
                     self.reset_mention(None, cx);
-                    let prefill = questions
-                        .first()
-                        .and_then(|q| q.prefill.clone())
-                        .unwrap_or_default();
-                    self.wizard = Some(Wizard::new(request_id, questions));
+                    let prefill = pending.typed.get(pending.page).cloned().unwrap_or_default();
+                    self.wizard = Some(pending);
                     self.input
                         .update(cx, |input, cx| input.set_text(prefill, cx));
                     self.advance_task = None;
@@ -9134,7 +9203,12 @@ impl Composer {
                 self.staged().len() + self.staged_appshots().len(),
                 self.staged_comments(cx).len(),
             );
-        send_button_mode(self.run_live(cx), has_text)
+        prompt_button_mode(
+            self.run_live(cx),
+            has_text,
+            self.pickers.read(cx).resolved(cx).harness,
+            self.input.read(cx).text(),
+        )
     }
 
     fn execute_workspace_command(
@@ -9240,6 +9314,30 @@ impl Composer {
     /// is on), `Mutate createChat` with the `ChatConfig` + cwd, and the model /
     /// reasoning / options on the Run request itself (§1.7).
     fn send(&mut self, text: String, queue: bool, cx: &mut Context<Self>) {
+        self.send_prompt(text, queue, None, false, cx);
+    }
+
+    /// Send a Goal control without disturbing the draft or its staged context.
+    pub(crate) fn send_goal_control(&mut self, command: &'static str, cx: &mut Context<Self>) {
+        if self.sending
+            || self.state.read(cx).selected_chat.is_none()
+            || self.pickers.read(cx).resolved(cx).harness != Some(HarnessId::Codex)
+            || !matches!(command, "/goal" | "/goal pause" | "/goal resume" | "/goal clear")
+        {
+            return;
+        }
+        self.send_prompt(command.into(), false, None, true, cx);
+    }
+
+    /// Send through the ordinary delivery path, optionally preserving the draft.
+    fn send_prompt(
+        &mut self,
+        text: String,
+        queue: bool,
+        reply: Option<Wizard>,
+        preserve_draft: bool,
+        cx: &mut Context<Self>,
+    ) {
         if !self.check_reference_delivery(&text, cx) {
             return;
         }
@@ -9343,12 +9441,19 @@ impl Composer {
         // Snapshot-and-clear NOW (use-attachments.ts takeAttachments): the
         // strip empties the instant you hit send; a failure hands the files
         // back into the chat's stash.
-        let ordinary_staged = self
-            .attachments
-            .remove(&self.current_key)
-            .unwrap_or_default();
-        self.attachment_drafts.remove(&self.current_key);
-        let staged_appshots = self.appshots.remove(&self.current_key).unwrap_or_default();
+        let ordinary_staged = if preserve_draft {
+            Vec::new()
+        } else {
+            self.attachment_drafts.remove(&self.current_key);
+            self.attachments
+                .remove(&self.current_key)
+                .unwrap_or_default()
+        };
+        let staged_appshots = if preserve_draft {
+            Vec::new()
+        } else {
+            self.appshots.remove(&self.current_key).unwrap_or_default()
+        };
         let mut staged = ordinary_staged.clone();
         staged.extend(
             staged_appshots
@@ -9360,6 +9465,9 @@ impl Composer {
         // input as literal text.
         let key = self.current_key.clone();
         let comments = self.state.update(cx, |state, cx| {
+            if preserve_draft {
+                return Vec::new();
+            }
             let taken = state.take_review_comments(&key);
             if !taken.is_empty() {
                 cx.notify();
@@ -9374,7 +9482,9 @@ impl Composer {
             .collect();
         let text = zeron_proto::attachment_mentions::demote_unattached_mentions(&text, &attached);
         let text = crate::comments::with_comments(&text, &comments);
-        self.preview = None;
+        if !preserve_draft {
+            self.preview = None;
+        }
         let message_id = uuid::Uuid::new_v4().to_string();
         let created_at = chrono::Utc::now().timestamp_millis();
         // Existing busy chats always queue; compatibility was checked before
@@ -9551,8 +9661,10 @@ impl Composer {
             .detach();
         }
 
-        self.input.update(cx, |input, cx| input.set_text("", cx));
-        self.drafts.remove(&self.current_key);
+        if !preserve_draft {
+            self.input.update(cx, |input, cx| input.set_text("", cx));
+            self.drafts.remove(&self.current_key);
+        }
         self.failure = None;
         self.sending = true;
         // A queued row is represented by the queue panel, not the transcript.
@@ -10092,7 +10204,15 @@ impl Composer {
                         }
                         cx.notify();
                     });
-                    if is_new && composer.current_key != restore_key {
+                    if let Some(reply) = reply {
+                        composer.answered_requests.remove(&reply.request_id);
+                        composer.text_reply_retries.insert(restore_key.clone(), reply);
+                        // The regular lifecycle saves any draft edited while
+                        // delivery was in flight before borrowing its input.
+                        composer.on_state_changed(cx);
+                    } else if preserve_draft {
+                        // The user may have continued editing during delivery.
+                    } else if is_new && composer.current_key != restore_key {
                         // A re-key swap to the canvas is pending (the
                         // select_chat(None) above); it loads this draft into
                         // the input on flush — setting the input directly
@@ -10185,9 +10305,13 @@ impl Composer {
             )
         });
         match step {
-            WizardStep::AutoAdvance => self.schedule_auto_advance(cx),
+            WizardStep::AutoAdvance
+                if self.wizard.as_ref().is_some_and(|w| w.reply_to.is_none()) =>
+            {
+                self.schedule_auto_advance(cx)
+            }
             WizardStep::Done(answers) => self.wizard_finish(answers, cx),
-            WizardStep::Stay => {}
+            WizardStep::Stay | WizardStep::AutoAdvance => {}
         }
         cx.notify();
     }
@@ -10208,6 +10332,15 @@ impl Composer {
             return;
         };
         wizard.set_typed(text);
+        if wizard.reply_to.is_some()
+            && !wizard.page_has_pick()
+            && wizard
+                .typed
+                .get(wizard.page)
+                .is_none_or(|text| text.trim().is_empty())
+        {
+            return;
+        }
         match wizard.advance() {
             WizardStep::Done(answers) => self.wizard_finish(answers, cx),
             _ => {
@@ -10236,12 +10369,65 @@ impl Composer {
         self.wizard_finish(Vec::new(), cx);
     }
 
-    /// Submit RespondInput and retire the panel.
+    /// Send a native response or a text follow-up and retire the panel.
     fn wizard_finish(&mut self, answers: Vec<UserInputAnswer>, cx: &mut Context<Self>) {
+        let text_reply = self.wizard.as_ref().and_then(|wizard| {
+            wizard.reply_to.as_ref()?;
+            Some(crate::text_choice::followup_text(
+                &wizard.questions,
+                &answers,
+            ))
+        });
+        if let Some(text) = text_reply.as_ref().filter(|text| !text.is_empty()) {
+            let run_live = self.run_live(cx);
+            // The request id names the question (and, for a text list, its
+            // message); the reply's latest entry may move on while Codex
+            // keeps working after an async question.
+            let source_is_current = {
+                let state = self.state.read(cx);
+                state.selected_chat.as_deref() == Some(self.current_key.as_str())
+                    && crate::text_choice::pending_followup_question(&state.transcript, run_live)
+                        .is_some_and(|followup| {
+                            self.wizard
+                                .as_ref()
+                                .is_some_and(|wizard| wizard.request_id == followup.request_id)
+                        })
+            };
+            if !source_is_current {
+                self.on_state_changed(cx);
+                return;
+            }
+            // While the turn runs, only an async question's answer may go:
+            // it is sent like a typed message, steering into the turn.
+            let steers = run_live
+                && self
+                    .wizard
+                    .as_ref()
+                    .is_some_and(|wizard| zeron_proto::is_async_question(&wizard.request_id));
+            if self.sending || self.send_blocked(cx) || (run_live && !steers) {
+                if self.out_of_cloud_credits(cx) {
+                    crate::cloud::show_out_of_credits(
+                        "You're out of Cloud credits. Add credits to send.",
+                        cx,
+                    );
+                }
+                return;
+            }
+            if self.state.read(cx).engine().is_none() {
+                self.failure = Some("Engine not connected".into());
+                self.failure_key = Some(self.current_key.clone());
+                cx.notify();
+                return;
+            }
+            if !self.check_reference_delivery(text, cx) {
+                return;
+            }
+        }
         let Some(wizard) = self.wizard.take() else {
             return;
         };
         self.advance_task = None;
+        self.focus_pending = true;
         self.answered_requests.insert(wizard.request_id.clone());
         let draft = self
             .drafts
@@ -10254,6 +10440,13 @@ impl Composer {
             input.set_placeholder("Do anything…", cx);
             input.set_key_context(MESSAGE_COMPOSER_CONTEXT, cx);
         });
+        if let Some(text) = text_reply {
+            if !text.is_empty() {
+                self.send_prompt(text, false, Some(wizard), true, cx);
+            }
+            cx.notify();
+            return;
+        }
         let Some(engine) = self.state.read(cx).engine().cloned() else {
             return;
         };
@@ -10398,12 +10591,30 @@ impl Composer {
             let picked = wizard.is_picked(ix) && typed_empty;
             div()
                 .id(("wizard-option", ix))
+                .role(if question.multi_select {
+                    gpui::Role::CheckBox
+                } else {
+                    gpui::Role::RadioButton
+                })
+                .aria_label(format!(
+                    "{}{}",
+                    label,
+                    if picked { ", selected" } else { "" }
+                ))
+                .aria_selected(picked)
+                .aria_toggled(if picked {
+                    gpui::Toggled::True
+                } else {
+                    gpui::Toggled::False
+                })
+                .tab_index(0)
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap(px(12.0))
                 .px(px(14.0))
                 .py(px(10.0))
+                .min_h(px(44.0))
                 .rounded(px(12.0))
                 .border_1()
                 .border_color(if picked {
@@ -10423,6 +10634,21 @@ impl Composer {
                 })
                 .on_hover(motion::hover_listener(format!("wizard-option-{ix}")))
                 .cursor_pointer()
+                .focus_visible(|style| style.border_color(theme.accent))
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                        cx.stop_propagation();
+                        this.wizard_select(ix, cx);
+                    }
+                }))
+                .on_a11y_action(gpui::AccessibleAction::Click, {
+                    let composer = cx.entity().downgrade();
+                    move |_, _, cx| {
+                        composer
+                            .update(cx, |this, cx| this.wizard_select(ix, cx))
+                            .ok();
+                    }
+                })
                 .on_click(cx.listener(move |this, _, _, cx| this.wizard_select(ix, cx)))
                 .child(
                     div()
@@ -10437,6 +10663,13 @@ impl Composer {
                         })
                         .child(SharedString::from(label.clone())),
                 )
+                .when(picked, |el| {
+                    el.child(
+                        crate::icons::icon(crate::icons::CHECK)
+                            .size(px(16.0))
+                            .text_color(theme.text),
+                    )
+                })
                 .when(ix < 9, |el| {
                     el.child(
                         // Number kbd chip: `size-[22px] rounded-md text-[11px]`.
@@ -10541,9 +10774,21 @@ impl Composer {
                                 .child(SharedString::from("Select one or more options.")),
                         )
                     })
+                    .when(wizard.reply_to.is_some(), |el| {
+                        el.child(
+                            div()
+                                .mt(px(6.0))
+                                .text_size(crate::typography::ui_rems(12.0))
+                                .text_color(theme.text_muted)
+                                .child("Pick an option or type your answer, then send."),
+                        )
+                    })
                     .child(
                         div()
+                            .id("wizard-options")
                             .mt(px(12.0))
+                            .max_h(px(280.0))
+                            .overflow_y_scroll()
                             .flex()
                             .flex_col()
                             .gap(px(4.0))
@@ -10580,11 +10825,20 @@ impl Composer {
                         gpui::Empty.into_any_element()
                     })
                     .child(
-                        crate::popover::btn_primary(&theme, if last { "Submit" } else { "Next" })
-                            .id("wizard-submit")
-                            .px(px(16.0))
-                            .when(!can_advance, |el| el.opacity(0.4))
-                            .on_click(cx.listener(|this, _, _, cx| this.wizard_advance(cx))),
+                        crate::popover::btn_primary(
+                            &theme,
+                            if !last {
+                                "Next"
+                            } else if wizard.reply_to.is_some() {
+                                "Send answer"
+                            } else {
+                                "Submit"
+                            },
+                        )
+                        .id("wizard-submit")
+                        .px(px(16.0))
+                        .when(!can_advance, |el| el.opacity(0.4))
+                        .on_click(cx.listener(|this, _, _, cx| this.wizard_advance(cx))),
                     ),
             )
             // Close without answering — the composer's own close (Cancel
@@ -12338,6 +12592,63 @@ mod tests {
                     .update(cx, |input, cx| test(input, window, cx));
             })
             .unwrap();
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[gpui::test]
+    fn clipboard_shortcuts_paste_dictation_without_submitting_in_all_input_contexts(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_base::init(cx);
+            cx.set_global(Theme::dark());
+            init(cx, ComposerSendBehavior::default());
+        });
+        for context in [
+            GENERIC_COMPOSER_CONTEXT,
+            MESSAGE_COMPOSER_CONTEXT,
+            PALETTE_SEARCH_CONTEXT,
+        ] {
+            let handle = cx.add_window(|window, cx| {
+                let input = ComposerInput::with_context("", context, cx);
+                window.focus(&input.focus_handle, cx);
+                input
+            });
+            let submitted = Rc::new(std::cell::Cell::new(false));
+            let observed = submitted.clone();
+            let _subscription = cx.update(|cx| {
+                cx.subscribe(&handle.entity(cx).unwrap(), move |_, event, _| {
+                    if matches!(
+                        event,
+                        ComposerInputEvent::Submitted | ComposerInputEvent::ModifiedSubmitted
+                    ) {
+                        observed.set(true);
+                    }
+                })
+            });
+            for shortcut in ["ctrl-v", "shift-insert"] {
+                for dictated in ["可以听到吗？", "Hello，可以听到 OpenWhispr 吗？"] {
+                    handle
+                        .update(cx, |input, _, cx| input.set_text("已有：", cx))
+                        .unwrap();
+                    cx.update(|cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(dictated.into()));
+                    });
+                    cx.update_window(handle.into(), |_, window, cx| window.draw(cx).clear())
+                        .unwrap();
+                    cx.simulate_keystrokes(handle.into(), shortcut);
+                    cx.run_until_parked();
+                    assert_eq!(
+                        handle
+                            .read_with(cx, |input, _| input.text().to_owned())
+                            .unwrap(),
+                        format!("已有：{dictated}"),
+                        "{context}: {shortcut}"
+                    );
+                    assert!(!submitted.get(), "{context}: {shortcut} must only paste");
+                }
+            }
+        }
     }
 
     #[gpui::test]
@@ -16643,6 +16954,36 @@ mod tests {
     }
 
     #[test]
+    fn codex_goal_commands_send_during_a_live_turn() {
+        let selected = zeron_proto::invocation::Invocation::Command {
+            name: "goal".into(),
+        }
+        .link();
+        for text in ["/goal", "/goal pause", "  /goal resume", selected.as_str()] {
+            assert_eq!(
+                prompt_button_mode(true, true, Some(HarnessId::Codex), text),
+                SendButtonMode::Send,
+                "{text:?}"
+            );
+        }
+        for text in ["/goals", "    /goal", "`/goal`", "explain /goal"] {
+            assert_eq!(
+                prompt_button_mode(true, true, Some(HarnessId::Codex), text),
+                SendButtonMode::Queue,
+                "{text:?}"
+            );
+        }
+        assert_eq!(
+            prompt_button_mode(true, true, Some(HarnessId::ClaudeCode), "/goal pause"),
+            SendButtonMode::Queue
+        );
+        assert_eq!(
+            prompt_button_mode(false, true, Some(HarnessId::Codex), "/goal pause"),
+            SendButtonMode::Send
+        );
+    }
+
+    #[test]
     fn queued_submit_does_not_publish_an_optimistic_transcript_echo() {
         assert!(should_publish_optimistic_echo(false));
         assert!(!should_publish_optimistic_echo(true));
@@ -16953,6 +17294,373 @@ mod tests {
             // keeps the panel from coming straight back.
             c.on_state_changed(cx);
             assert!(c.wizard.is_none());
+        });
+    }
+
+    fn text_choice_entry() -> SessionMessageEntry {
+        SessionMessageEntry {
+            id: "choice-message".into(),
+            role: MessageRole::Assistant,
+            parts: vec![MessagePart::Text {
+                id: "text".into(),
+                text: "你说的上一轮是指哪一组？\n\n- 六任务，共 60 回合\n- general_pickup，55 个布局\n- 仅叠碗，布局 0".into(),
+            }],
+            created_at: 0,
+            device_id: "local".into(),
+            status: Some(zeron_doc::MessageStatus::Complete),
+            continuation_of: None,
+            duration_ms: None,
+        }
+    }
+
+    #[test]
+    fn text_choice_waits_for_codex_and_preserves_native_request_priority() {
+        let mut transcript = vec![text_choice_entry()];
+        assert!(pending_question(&transcript, Some(HarnessId::Codex), true).is_none());
+        assert!(pending_question(&transcript, Some(HarnessId::ClaudeCode), false).is_none());
+        let wizard = pending_question(&transcript, Some(HarnessId::Codex), false).unwrap();
+        assert_eq!(wizard.reply_to.as_deref(), Some("choice-message"));
+        assert_eq!(wizard.questions[0].options.len(), 3);
+        transcript[0].parts.push(MessagePart::Input {
+            id: "native".into(),
+            request_id: "request".into(),
+            questions: vec![question("q", &["Native A", "Native B"], false)],
+            resolved: false,
+            answers: None,
+        });
+        let wizard = pending_question(&transcript, Some(HarnessId::Codex), true).unwrap();
+        assert_eq!(wizard.request_id, "request");
+        assert!(wizard.reply_to.is_none());
+    }
+
+    fn async_question_entry() -> SessionMessageEntry {
+        SessionMessageEntry {
+            id: "goal-turn".into(),
+            role: MessageRole::Assistant,
+            parts: vec![
+                MessagePart::Text {
+                    id: "text".into(),
+                    text: "是否按这份设计开始实现？\n\n- 按此设计实现并部署\n- 先调整设计".into(),
+                },
+                MessagePart::Input {
+                    id: "in-async:call_q".into(),
+                    request_id: "async:call_q".into(),
+                    questions: vec![question(
+                        "q0",
+                        &["按此设计实现并部署", "先调整设计"],
+                        false,
+                    )],
+                    resolved: true,
+                    answers: None,
+                },
+                // Codex keeps working after asking.
+                MessagePart::Reasoning {
+                    id: "thinking".into(),
+                    text: "Updating endpoint coverage".into(),
+                },
+            ],
+            created_at: 0,
+            device_id: "local".into(),
+            status: Some(zeron_doc::MessageStatus::Streaming),
+            continuation_of: None,
+            duration_ms: None,
+        }
+    }
+
+    #[test]
+    fn async_question_opens_while_codex_keeps_working() {
+        let transcript = vec![async_question_entry()];
+        let wizard = pending_question(&transcript, Some(HarnessId::Codex), true).unwrap();
+        assert_eq!(wizard.request_id, "async:call_q");
+        assert_eq!(wizard.reply_to.as_deref(), Some("goal-turn"));
+        assert!(pending_question(&transcript, Some(HarnessId::ClaudeCode), true).is_none());
+    }
+
+    /// A `/goal` turn never settles on its own: the async question's answer
+    /// goes out mid-turn as an ordinary (steering) message.
+    #[gpui::test]
+    fn async_question_answer_steers_into_the_running_turn(cx: &mut gpui::TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = runtime.enter();
+        let (out, mut requests) = tokio::sync::mpsc::channel::<String>(64);
+        let (_replies, inbound) = tokio::sync::mpsc::channel::<String>(64);
+        let state = cx.new(|_| AppState::new());
+        state.update(cx, |state, _| {
+            let now = chrono::Utc::now();
+            state.selected_chat = Some("goal-chat".into());
+            state.chats = vec![serde_json::from_value(serde_json::json!({
+                "id": "goal-chat", "deviceId": "local", "cwd": "/tmp",
+                "archived": false, "createdAt": now,
+                "config": { "harness": "codex", "model": "test-model", "sandbox": "workspace-write" }
+            }))
+            .unwrap()];
+            state.sessions = vec![zeron_proto::Session {
+                last_completed_turn: None,
+                chat_id: "goal-chat".into(),
+                device_id: "local".into(),
+                status: zeron_proto::SessionStatus::Working,
+                started_at: Some(now),
+                updated_at: now,
+                last_turn_outcome: None,
+                terminal_activity: None,
+                running_subagents: 0,
+                background_tasks: Vec::new(),
+            }];
+            state.set_test_engine(crate::state::EngineHandle::from_test_client(
+                zeron_rpc::RpcClient::new(out, inbound),
+            ));
+        });
+        let composer = cx.new(|cx| Composer::new(state.clone(), cx));
+        composer.update(cx, |c, cx| {
+            c.on_state_changed(cx);
+            c.input
+                .update(cx, |input, cx| input.set_text("Original draft", cx));
+        });
+        state.update(cx, |state, _| state.transcript = vec![async_question_entry()]);
+        composer.update(cx, |c, cx| {
+            c.on_state_changed(cx);
+            assert!(c.run_live(cx));
+            assert!(c.wizard.is_some(), "the question must open mid-turn");
+            c.wizard_select(1, cx);
+            c.on_submit(cx);
+            assert!(c.wizard.is_none());
+            assert_eq!(c.input.read(cx).text(), "Original draft");
+        });
+        cx.run_until_parked();
+        let command = std::iter::from_fn(|| requests.try_recv().ok())
+            .map(|frame| serde_json::from_str::<zeron_rpc::ClientFrame>(&frame).unwrap())
+            .find(|frame| frame.method.as_deref() == Some(methods::QUEUE_COMMAND))
+            .expect("the answer must reach the engine mid-turn");
+        assert_eq!(command.params["chatId"], "goal-chat");
+        assert_eq!(command.params["command"]["kind"], "run");
+        assert_eq!(command.params["command"]["request"]["prompt"], "先调整设计");
+    }
+
+    #[gpui::test]
+    fn goal_control_keeps_rich_draft_even_if_delivery_fails(cx: &mut gpui::TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _guard = runtime.enter();
+        let (out, mut requests) = tokio::sync::mpsc::channel::<String>(64);
+        let (replies, inbound) = tokio::sync::mpsc::channel::<String>(64);
+        let state = cx.new(|_| AppState::new());
+        state.update(cx, |state, _| {
+            state.selected_chat = Some("goal-chat".into());
+            state.chats = vec![serde_json::from_value(serde_json::json!({
+                "id": "goal-chat", "deviceId": "local", "cwd": "/tmp",
+                "archived": false, "createdAt": chrono::Utc::now(),
+                "config": { "harness": "codex", "model": "test-model", "sandbox": "workspace-write" }
+            })).unwrap()];
+            state.set_test_engine(crate::state::EngineHandle::from_test_client(
+                zeron_rpc::RpcClient::new(out, inbound),
+            ));
+            state.add_review_comment("goal-chat", crate::comments::ReviewComment::new(
+                "draft.rs", crate::comments::CommentSide::New, 1, "Keep this review",
+            ));
+        });
+        let composer = cx.new(|cx| Composer::new(state.clone(), cx));
+        composer.update(cx, |c, cx| {
+            c.on_state_changed(cx);
+            c.input.update(cx, |input, cx| input.set_text("Draft with $skill", cx));
+            c.attachments.insert(c.current_key.clone(), vec![attachments::stage_png_bytes("draft.png".into(), vec![])]);
+            c.stage_appshot(appshots::tests::shot(), cx);
+            c.send_goal_control("/goal pause", cx);
+            assert_eq!(c.input.read(cx).text(), "Draft with $skill");
+            assert_eq!(c.staged().len(), 1);
+            assert_eq!(c.staged_appshots().len(), 1);
+            assert_eq!(c.staged_comments(cx).len(), 1);
+        });
+        cx.run_until_parked();
+        let command = std::iter::from_fn(|| requests.try_recv().ok())
+            .map(|frame| serde_json::from_str::<zeron_rpc::ClientFrame>(&frame).unwrap())
+            .find(|frame| frame.method.as_deref() == Some(methods::QUEUE_COMMAND))
+            .expect("goal control must reach the engine");
+        let request = &command.params["command"]["request"];
+        assert_eq!(request["prompt"], "/goal pause");
+        assert!(request.get("attachments").is_none());
+        composer.update(cx, |c, cx| c.input.update(cx, |input, cx| input.set_text("Edited draft", cx)));
+        replies.try_send(serde_json::to_string(&zeron_rpc::ServerFrame {
+            id: command.id, err: Some("host unavailable".into()), ..Default::default()
+        }).unwrap()).unwrap();
+        runtime.block_on(async { tokio::task::yield_now().await });
+        cx.run_until_parked();
+        composer.read_with(cx, |c, cx| {
+            assert_eq!(c.input.read(cx).text(), "Edited draft");
+            assert_eq!(c.staged().len(), 1);
+            assert_eq!(c.staged_appshots().len(), 1);
+            assert_eq!(c.staged_comments(cx).len(), 1);
+            assert!(c.failure.is_some());
+        });
+    }
+
+    #[gpui::test]
+    fn text_choice_sends_followup_and_keeps_rich_draft(cx: &mut gpui::TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = runtime.enter();
+        for (custom, navigate) in [(false, false), (true, false), (true, true)] {
+            let (out, mut requests) = tokio::sync::mpsc::channel::<String>(64);
+            let (replies, inbound) = tokio::sync::mpsc::channel::<String>(64);
+            let state = cx.new(|_| AppState::new());
+            state.update(cx, |state, _| {
+                state.selected_chat = Some("choice-chat".into());
+                state.chats = vec![serde_json::from_value(serde_json::json!({
+                    "id": "choice-chat", "deviceId": "local", "cwd": "/tmp",
+                    "archived": false, "createdAt": chrono::Utc::now(),
+                    "config": { "harness": "codex", "model": "test-model", "sandbox": "workspace-write" }
+                })).unwrap()];
+                state.set_test_engine(crate::state::EngineHandle::from_test_client(
+                    zeron_rpc::RpcClient::new(out, inbound),
+                ));
+                state.add_review_comment("choice-chat", crate::comments::ReviewComment::new(
+                    "draft.rs", crate::comments::CommentSide::New, 1, "Keep this review",
+                ));
+            });
+            let composer = cx.new(|cx| Composer::new(state.clone(), cx));
+            composer.update(cx, |c, cx| {
+                c.on_state_changed(cx);
+                c.input
+                    .update(cx, |input, cx| input.set_text("Original draft", cx));
+                c.attachments.insert(
+                    c.current_key.clone(),
+                    vec![attachments::stage_png_bytes("draft.png".into(), vec![])],
+                );
+                c.stage_appshot(appshots::tests::shot(), cx);
+            });
+            state.update(cx, |state, _| state.transcript = vec![text_choice_entry()]);
+            composer.update(cx, |c, cx| {
+                c.on_state_changed(cx);
+                assert!(
+                    c.wizard.is_some(),
+                    "plain text question must open the panel"
+                );
+                c.wizard_advance(cx);
+                assert!(c.wizard.is_some(), "an empty answer must not send");
+                c.wizard_select(1, cx);
+                assert!(
+                    c.advance_task.is_none(),
+                    "selection waits for explicit send"
+                );
+                if custom {
+                    c.input
+                        .update(cx, |input, cx| input.set_text("Use all layouts", cx));
+                }
+                c.on_submit(cx);
+                assert!(c.wizard.is_none());
+                assert_eq!(c.input.read(cx).text(), "Original draft");
+                assert_eq!(c.staged().len(), 1);
+                assert_eq!(c.staged_appshots().len(), 1);
+                assert_eq!(c.staged_comments(cx).len(), 1);
+            });
+            cx.run_until_parked();
+            let command = std::iter::from_fn(|| requests.try_recv().ok())
+                .map(|frame| serde_json::from_str::<zeron_rpc::ClientFrame>(&frame).unwrap())
+                .find(|frame| frame.method.as_deref() == Some(methods::QUEUE_COMMAND))
+                .expect("the answer must reach the engine");
+            assert_eq!(command.params["chatId"], "choice-chat");
+            assert_eq!(command.params["command"]["kind"], "run");
+            let request = &command.params["command"]["request"];
+            assert_eq!(
+                request["prompt"],
+                if custom {
+                    "Use all layouts"
+                } else {
+                    "general_pickup，55 个布局"
+                }
+            );
+            assert_eq!(request["harness"], "codex");
+            assert!(request.get("attachments").is_none());
+            if custom {
+                composer.update(cx, |c, cx| {
+                    c.input
+                        .update(cx, |input, cx| input.set_text("Edited while sending", cx));
+                });
+            }
+            if navigate {
+                state.update(cx, |s, _| {
+                    s.selected_chat = Some("other-chat".into());
+                    s.transcript.clear();
+                });
+                composer.update(cx, |c, cx| {
+                    c.on_state_changed(cx);
+                    c.input
+                        .update(cx, |input, cx| input.set_text("Other chat draft", cx));
+                });
+            }
+            replies
+                .try_send(
+                    serde_json::to_string(&zeron_rpc::ServerFrame {
+                        id: command.id,
+                        ok: (!custom).then(|| serde_json::json!({ "commandId": "answer" })),
+                        err: custom.then(|| "host unavailable".into()),
+                        ..Default::default()
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+            runtime.block_on(async { tokio::task::yield_now().await });
+            cx.run_until_parked();
+            if navigate {
+                composer.read_with(cx, |c, cx| {
+                    assert!(c.text_reply_retries.contains_key("choice-chat"));
+                    assert!(c.wizard.is_none());
+                    assert_eq!(c.input.read(cx).text(), "Other chat draft");
+                });
+                state.update(cx, |s, _| {
+                    s.selected_chat = Some("choice-chat".into());
+                    s.transcript = vec![text_choice_entry()];
+                });
+                composer.update(cx, |c, cx| c.on_state_changed(cx));
+            }
+            composer.update(cx, |c, cx| {
+                assert!(!c.sending);
+                assert_eq!(c.staged().len(), 1);
+                assert_eq!(c.staged_appshots().len(), 1);
+                assert_eq!(c.staged_comments(cx).len(), 1);
+                if custom {
+                    assert!(c.failure.as_deref().unwrap().contains("host unavailable"));
+                    assert_eq!(c.input.read(cx).text(), "Use all layouts");
+                    assert!(c.wizard.as_ref().unwrap().is_picked(1));
+                    c.wizard_dismiss(cx);
+                } else {
+                    assert!(c.wizard.is_none());
+                }
+                assert_eq!(
+                    c.input.read(cx).text(),
+                    if custom {
+                        "Edited while sending"
+                    } else {
+                        "Original draft"
+                    }
+                );
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn text_choice_close_and_offline_send_preserve_answer_and_draft(cx: &mut gpui::TestAppContext) {
+        let state = cx.new(|_| AppState::new());
+        let composer = cx.new(|cx| Composer::new(state.clone(), cx));
+        state.update(cx, |state, _| {
+            state.selected_chat = Some("choice-chat".into());
+            state.transcript = vec![text_choice_entry()];
+        });
+        composer.update(cx, |c, cx| {
+            c.current_key = "choice-chat".into();
+            c.drafts.insert(c.current_key.clone(), "draft".into());
+            c.wizard = pending_question(&state.read(cx).transcript, Some(HarnessId::Codex), false);
+            c.wizard_select(0, cx);
+            c.wizard_advance(cx);
+            assert!(c.wizard.as_ref().unwrap().is_picked(0));
+            assert_eq!(c.failure.as_deref(), Some("Engine not connected"));
+            c.wizard_dismiss(cx);
+            assert!(c.wizard.is_none());
+            assert_eq!(c.input.read(cx).text(), "draft");
+            assert!(c.answered_requests.contains("text-choice:choice-message"));
         });
     }
 

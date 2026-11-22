@@ -97,8 +97,14 @@ settings_index! {
         "image picture wallpaper composer"),
     (WallpaperFolder, Appearance, Some("Material and background"), "Wallpaper folder",
         "random shuffle images directory"),
+    (WallpaperLibrary, Appearance, Some("Material and background"), "Wallpaper library",
+        "nasa moon lunar wallpapers thumbnails gallery collection choose"),
     (BackgroundEffect, Appearance, Some("Material and background"), "Background effect",
         "blur dim image"),
+    (AsciiEarth, Appearance, Some("Material and background"), "ASCII Earth",
+        "earth globe planet satellite clouds animation background"),
+    (AsciiEarthLive, Appearance, Some("Material and background"), "Live cloud updates",
+        "ascii earth globe satellite clouds realtime data"),
     (ReduceMotion, Appearance, Some("Motion"), "Reduce motion",
         "animations accessibility"),
     (PauseAnimations, Appearance, Some("Motion"), "Pause animations in background",
@@ -189,6 +195,7 @@ impl SettingId {
     pub fn parent(self) -> Option<SettingId> {
         match self {
             SettingId::BackgroundEffect => Some(SettingId::NewThreadBackground),
+            SettingId::AsciiEarthLive => Some(SettingId::AsciiEarth),
             SettingId::Microphone | SettingId::SpeechModel => Some(SettingId::Dictation),
             SettingId::AutosaveDelay => Some(SettingId::Autosave),
             _ => None,
@@ -707,6 +714,30 @@ mod tests {
         // The page's name is a field like any other.
         assert_eq!(top("appearance glass"), Target::Setting(SettingId::Glass));
         assert!(search("glass sounds", |_| true).is_empty());
+    }
+
+    #[test]
+    fn earth_settings_are_searchable_and_cloud_updates_fall_back_to_globe() {
+        assert_eq!(top("ascii globe"), Target::Setting(SettingId::AsciiEarth));
+        assert_eq!(
+            top("live cloud updates"),
+            Target::Setting(SettingId::AsciiEarthLive)
+        );
+        assert_eq!(
+            Target::Setting(SettingId::AsciiEarthLive).fallback(),
+            Some(Target::Setting(SettingId::AsciiEarth))
+        );
+    }
+
+    #[test]
+    fn wallpaper_library_can_be_found_by_subject_and_gallery() {
+        for query in ["nasa moon", "lunar gallery", "wallpaper library"] {
+            assert_eq!(top(query), Target::Setting(SettingId::WallpaperLibrary));
+        }
+        assert_eq!(
+            Target::Setting(SettingId::WallpaperLibrary).fallback(),
+            None
+        );
     }
 
     #[test]

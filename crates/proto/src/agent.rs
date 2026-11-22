@@ -507,6 +507,16 @@ pub struct WorktreeSpec {
 /// life of a run.
 pub const LIVE_PLAN_TOOL_ID: &str = "acp-plan";
 
+/// Request-id prefix of an input part folded from
+/// [`AgentEvent::QuestionsAsked`]: a non-blocking question answered by the
+/// person's next message, never through `RespondInput`.
+pub const ASYNC_QUESTION_PREFIX: &str = "async:";
+
+/// Whether an input part's request id marks a non-blocking question.
+pub fn is_async_question(request_id: &str) -> bool {
+    request_id.starts_with(ASYNC_QUESTION_PREFIX)
+}
+
 /// A decoded tool invocation, reduced to the fields each kind renders.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -791,12 +801,26 @@ pub enum DoneStatus {
     Errored,
 }
 
+/// Codex-owned goal progress for one native thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoalSnapshot {
+    pub objective: String,
+    pub status: String,
+    pub tokens_used: u64,
+    #[serde(default)]
+    pub token_budget: Option<u64>,
+    pub time_used_seconds: u64,
+}
+
 /// The normalized streaming event every harness emits.
 ///
 /// Mirrors zeron's `AgentEvent` tagged enum.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum AgentEvent {
+    /// The latest native goal state; None means the goal was cleared.
+    GoalSnapshot { goal: Option<GoalSnapshot> },
     #[serde(rename_all = "camelCase")]
     SessionStarted {
         harness: HarnessId,
@@ -917,12 +941,36 @@ pub enum AgentEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         answers: Option<Vec<UserInputAnswer>>,
     },
+    /// Questions the agent asked without blocking its turn (Codex
+    /// `request_user_input_async`: an agentMessage with `delivery: "async"`).
+    /// Nothing waits on a response; the person answers with their next
+    /// message. Folds to an already-resolved input part whose request id
+    /// starts with [`ASYNC_QUESTION_PREFIX`], so no run treats it as pending.
+    #[serde(rename_all = "camelCase")]
+    QuestionsAsked {
+        request_id: String,
+        questions: Vec<UserInputQuestion>,
+    },
     /// A confirmed new assignment. When tagged as Subagent, this reopens the
     /// same child transcript even if the provider does not echo the user text.
+    /// Codex autonomous boundaries have no assistant message id and do not
+    /// acknowledge a queued prompt. Legacy providers can also omit that id.
     #[serde(rename_all = "camelCase")]
     Steered {
+        /// Identifies the exact consumed user prompt; absent uses legacy FIFO.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        user_message_id: Option<String>,
         assistant_message_id: Option<String>,
         next_assistant_message_id: Option<String>,
+    },
+    /// A native control response delivered outside the active assistant turn.
+    /// It acknowledges the named user message without interrupting that turn.
+    #[serde(rename_all = "camelCase")]
+    NativeCommandResult {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        user_message_id: Option<String>,
+        text: String,
+        is_error: bool,
     },
     #[serde(rename_all = "camelCase")]
     Done {
@@ -973,6 +1021,57 @@ mod tests {
         };
         let json = serde_json::to_string(&ev).unwrap();
         assert_eq!(serde_json::from_str::<AgentEvent>(&json).unwrap(), ev);
+    }
+
+    #[test]
+    fn steered_user_message_id_is_optional_and_round_trips() {
+        let legacy = serde_json::json!({
+            "type": "steered",
+            "assistantMessageId": "a1",
+            "nextAssistantMessageId": "a2"
+        });
+        let mut event: AgentEvent = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&event).unwrap(), legacy);
+        if let AgentEvent::Steered {
+            user_message_id, ..
+        } = &mut event
+        {
+            *user_message_id = Some("u1".into());
+        } else {
+            panic!("expected steer boundary");
+        }
+        let serialized = serde_json::to_value(&event).unwrap();
+        assert_eq!(serialized["userMessageId"], "u1");
+        assert_eq!(
+            serde_json::from_value::<AgentEvent>(serialized).unwrap(),
+            event
+        );
+    }
+
+    #[test]
+    fn native_command_result_round_trips_and_accepts_missing_user_id() {
+        let event = AgentEvent::NativeCommandResult {
+            user_message_id: Some("u1".into()),
+            text: "Goal paused".into(),
+            is_error: false,
+        };
+        let value = serde_json::to_value(&event).unwrap();
+        assert_eq!(value["type"], "nativeCommandResult");
+        assert_eq!(value["userMessageId"], "u1");
+        assert_eq!(value["isError"], false);
+        assert_eq!(serde_json::from_value::<AgentEvent>(value).unwrap(), event);
+        let without_id: AgentEvent = serde_json::from_value(serde_json::json!({
+            "type": "nativeCommandResult", "text": "failed", "isError": true
+        }))
+        .unwrap();
+        assert!(matches!(
+            without_id,
+            AgentEvent::NativeCommandResult {
+                user_message_id: None,
+                is_error: true,
+                ..
+            }
+        ));
     }
 
     /// Drivers spell the key differently; the chip must not care which one

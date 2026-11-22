@@ -105,6 +105,14 @@ name = "question-answers-fixture"
 required-features = ["appshots-fixture"]
 
 [[example]]
+name = "text-choice-fixture"
+required-features = ["appshots-fixture"]
+
+[[example]]
+name = "goal-panel-fixture"
+required-features = ["appshots-fixture"]
+
+[[example]]
 name = "settings-search-fixture"
 required-features = ["appshots-fixture"]
 

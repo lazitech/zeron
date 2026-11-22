@@ -419,6 +419,7 @@ async fn steering_uses_turn_steer_with_expected_turn_id() {
         .iter()
         .find_map(|e| match e {
             AgentEvent::Steered {
+                user_message_id: _,
                 assistant_message_id,
                 next_assistant_message_id,
             } => Some((
@@ -965,6 +966,53 @@ async fn unresponsive_child_is_reaped_with_interrupted_done() {
             session_id: Some("th-1".into()),
         })
     );
+}
+
+/// `request_user_input_async` keeps its structure: the question text stays
+/// in the transcript and a `QuestionsAsked` follows it, while the turn
+/// carries on to its closing message and completes normally.
+#[tokio::test]
+async fn async_questions_ride_their_agent_message() {
+    let (controls, _steer, _token) = controls("Yes");
+    let events = run_to_end(&harness(), request("scenario:async-question"), controls).await;
+    let text: String = events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::TextDelta { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(text.contains("Which layout?\n- 0-19\n- 1-20"), "{text}");
+    assert!(text.contains("Waiting for your pick."), "{text}");
+    let asked: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::QuestionsAsked {
+                request_id,
+                questions,
+            } => Some((request_id.clone(), questions.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked.len(), 1, "{events:#?}");
+    let (request_id, questions) = &asked[0];
+    assert_eq!(request_id, "async:call_q1");
+    assert_eq!(questions.len(), 1);
+    assert_eq!(questions[0].question, "Which layout?");
+    assert_eq!(questions[0].options, ["0-19", "1-20"]);
+    // Nothing blocks: no input request, and the turn completes.
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, AgentEvent::InputRequested { .. }))
+    );
+    assert!(matches!(
+        events.last(),
+        Some(AgentEvent::Done {
+            status: DoneStatus::Completed,
+            ..
+        })
+    ));
 }
 
 #[tokio::test]
@@ -1798,7 +1846,7 @@ async fn skills_are_not_advertised_as_commands() {
             .iter()
             .map(|c| c.name.as_str())
             .collect::<Vec<_>>(),
-        vec!["compact", "review"]
+        vec!["compact", "review", "goal"]
     );
     let cwd = tempfile::tempdir().unwrap();
     let skills = h
@@ -1818,7 +1866,7 @@ async fn skills_are_not_advertised_as_commands() {
             .iter()
             .map(|c| c.name.as_str())
             .collect::<Vec<_>>(),
-        vec!["compact", "review"]
+        vec!["compact", "review", "goal"]
     );
 }
 

@@ -487,6 +487,7 @@ async fn steering_lines_are_written_to_stdin_mid_run() {
         .iter()
         .find_map(|e| match e {
             AgentEvent::Steered {
+                user_message_id: _,
                 assistant_message_id,
                 next_assistant_message_id,
             } => Some((
