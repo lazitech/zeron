@@ -2181,6 +2181,8 @@ fn forwardable(method: &str) -> bool {
             | methods::QUEUE_COMMAND
             | methods::TAKE_PROJECT_ACTION_SETUP
             | methods::WATCH_DOC_MESSAGES
+            | methods::WATCH_CODEX_FLOW_CARDS
+            | methods::WATCH_CODEX_FLOW_TRANSCRIPT
             // The queue lives on the chat doc, and only its host may send from
             // it — same addressing as the command ledger next door.
             | methods::WATCH_QUEUE
@@ -2288,6 +2290,8 @@ fn is_stream_method(method: &str) -> bool {
     matches!(
         method,
         methods::WATCH_DOC_MESSAGES
+            | methods::WATCH_CODEX_FLOW_CARDS
+            | methods::WATCH_CODEX_FLOW_TRANSCRIPT
             | methods::WATCH_QUEUE
             | methods::SUBSCRIBE_TERMINAL
             | methods::WATCH_CHECKOUT_DIFFS
@@ -3379,6 +3383,82 @@ impl RpcService for EngineRpc {
             methods::WATCH_TRANSFERS => Ok(RpcReply::Stream(watch_stream(
                 self.doc_host.watch_transfers(),
             ))),
+            methods::WATCH_CODEX_FLOW_CARDS => {
+                let p: zeron_proto::codex_flow::WatchCodexFlowCardsParams = parse_params(params)?;
+                let chat = self.workspace.chat(&p.chat_id)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?
+                    .ok_or_else(|| RpcError::Failed("Project session not found".into()))?;
+                let (watch, snapshot, interval) = tokio::task::spawn_blocking(move || {
+                    let mut watch = crate::codex_flow::CardsWatch::new(
+                        crate::codex_flow::Roots::from_env(),
+                        chat.cwd.map(std::path::PathBuf::from),
+                        p.dispatches,
+                    );
+                    let snapshot = watch.snapshot();
+                    let interval = watch.poll_interval(&snapshot);
+                    (watch, snapshot, interval)
+                }).await.map_err(|e| RpcError::Failed(e.to_string()))?;
+                let stream = futures::stream::unfold(
+                    (watch, snapshot, interval, true),
+                    |(mut watch, mut previous, mut interval, first)| async move {
+                        if first {
+                            let value = serde_json::to_value(&previous).ok()?;
+                            return Some((value, (watch, previous, interval, false)));
+                        }
+                        loop {
+                            tokio::time::sleep(interval).await;
+                            let (next_watch, next, next_interval) = tokio::task::spawn_blocking(move || {
+                                let snapshot = watch.snapshot();
+                                let interval = watch.poll_interval(&snapshot);
+                                (watch, snapshot, interval)
+                            }).await.ok()?;
+                            watch = next_watch;
+                            interval = next_interval;
+                            if next != previous {
+                                let value = serde_json::to_value(&next).ok()?;
+                                previous = next;
+                                return Some((value, (watch, previous, interval, false)));
+                            }
+                        }
+                    },
+                );
+                Ok(RpcReply::Stream(stream.boxed()))
+            }
+            methods::WATCH_CODEX_FLOW_TRANSCRIPT => {
+                let p: zeron_proto::codex_flow::WatchCodexFlowTranscriptParams = parse_params(params)?;
+                self.workspace.chat(&p.chat_id)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?
+                    .ok_or_else(|| RpcError::Failed("Project session not found".into()))?;
+                let (roots, project_key, card_id, frame) = tokio::task::spawn_blocking(move || {
+                    let roots = crate::codex_flow::Roots::from_env();
+                    let frame = crate::codex_flow::transcript(&roots, &p.project_key, &p.card_id);
+                    (roots, p.project_key, p.card_id, frame)
+                }).await.map_err(|e| RpcError::Failed(e.to_string()))?;
+                let frame = frame.map_err(RpcError::Failed)?;
+                let stream = futures::stream::unfold(
+                    (roots, project_key, card_id, frame, true),
+                    |(roots, project_key, card_id, previous, first)| async move {
+                        if first {
+                            let value = serde_json::to_value(&previous).ok()?;
+                            return Some((value, (roots, project_key, card_id, previous, false)));
+                        }
+                        loop {
+                            tokio::time::sleep(Duration::from_secs(if previous.live { 1 } else { 3 })).await;
+                            let read_roots = roots.clone();
+                            let read_project_key = project_key.clone();
+                            let read_card_id = card_id.clone();
+                            let next = tokio::task::spawn_blocking(move || {
+                                crate::codex_flow::transcript(&read_roots, &read_project_key, &read_card_id)
+                            }).await.ok()?;
+                            if let Ok(next) = next && next != previous {
+                                let value = serde_json::to_value(&next).ok()?;
+                                return Some((value, (roots, project_key, card_id, next, false)));
+                            }
+                        }
+                    },
+                );
+                Ok(RpcReply::Stream(stream.boxed()))
+            }
             methods::WATCH_PREVIEWS => {
                 let p: zeron_proto::WatchPreviewsParams = parse_params(params)?;
                 if self

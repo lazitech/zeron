@@ -4741,6 +4741,9 @@ impl Shell {
         frozen: bool,
         cx: &mut Context<Self>,
     ) {
+        if crate::state::is_codex_flow_doc(&chat_id) || crate::state::is_codex_flow_doc(&doc_id) {
+            return;
+        }
         // The chip lives in the conversation column — the pane it opens into
         // may still be closed.
         self.set_surfaces_open(true, cx);
@@ -4812,6 +4815,118 @@ impl Shell {
         self.set_right_active(RightSurface::Subagent(id), cx);
     }
 
+    /// Open a Codex Flow worker using its dedicated transcript stream.
+    fn add_codex_flow_surface(
+        &mut self,
+        chat_id: String,
+        project_key: String,
+        card_id: String,
+        phase: zeron_proto::codex_flow::CodexFlowPhase,
+        cx: &mut Context<Self>,
+    ) {
+        // The project key hashes the checkout path, which two hosts can share,
+        // so the tab identity also names the host the stream reads from.
+        let (device, target) = {
+            let state = self.state.read(cx);
+            let local = state.local_device_id.clone();
+            let device = state
+                .chats
+                .iter()
+                .find(|chat| chat.id == chat_id)
+                .map(|chat| chat.device_id.clone());
+            let target = device
+                .clone()
+                .filter(|device| local.as_deref() != Some(device.as_str()));
+            (device.or(local).unwrap_or_default(), target)
+        };
+        let doc_id = format!("codex-flow:{device}:{project_key}:{card_id}");
+        self.set_surfaces_open(true, cx);
+        if let Some((&id, _)) = self
+            .subagent_tabs
+            .iter()
+            .find(|(_, tab)| tab.doc_id == doc_id)
+        {
+            self.set_right_active(RightSurface::Subagent(id), cx);
+            return;
+        }
+        let transcript = cx.new(|cx| {
+            Transcript::for_doc(self.state.clone(), doc_id.clone(), phase.is_active(), cx)
+        });
+        let links = Self::session_links(Some(self.active_chat.clone()), cx);
+        transcript.update(cx, |transcript, _| {
+            transcript.set_workspace_link_handler(links)
+        });
+        let events = cx.subscribe(&transcript, Self::on_transcript_event);
+        let state = self.state.clone();
+        let stream_doc = doc_id.clone();
+        let stream_card_id = card_id.clone();
+        let fetch = cx.spawn(async move |this, cx| {
+            loop {
+                let engine = match this.update(cx, |this, cx| this.state.read(cx).engine().cloned())
+                {
+                    Ok(engine) => engine,
+                    Err(_) => return,
+                };
+                if let Some(engine) = engine {
+                    let params = zeron_proto::codex_flow::WatchCodexFlowTranscriptParams {
+                        chat_id: chat_id.clone(),
+                        project_key: project_key.clone(),
+                        card_id: stream_card_id.clone(),
+                    };
+                    let mut params =
+                        serde_json::to_value(params).expect("transcript params serialize");
+                    if let Some(target) = &target {
+                        params["targetDeviceId"] = serde_json::Value::String(target.clone());
+                    }
+                    if let Ok(mut rx) = engine
+                        .client()
+                        .subscribe_checked(methods::WATCH_CODEX_FLOW_TRANSCRIPT, params)
+                        .await
+                    {
+                        while let Some(value) = rx.recv().await {
+                            let Ok(frame) = serde_json::from_value::<
+                                zeron_proto::codex_flow::CodexFlowTranscriptFrame,
+                            >(value) else {
+                                continue;
+                            };
+                            let Ok(entries) =
+                                serde_json::from_value::<Vec<zeron_doc::SessionMessageEntry>>(
+                                    serde_json::Value::Array(frame.entries),
+                                )
+                            else {
+                                continue;
+                            };
+                            state.update(cx, |state, cx| {
+                                state.set_subagent_snapshot(stream_doc.clone(), entries);
+                                cx.notify();
+                            });
+                        }
+                    }
+                }
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+            }
+        });
+        self.subagent_seq += 1;
+        let id = self.subagent_seq;
+        self.subagent_tabs.insert(
+            id,
+            SubagentTab {
+                doc_id,
+                harness: Some(zeron_proto::HarnessId::Codex),
+                title: card_id.into(),
+                transcript,
+                _fetch: Some(fetch),
+                _events: events,
+            },
+        );
+        let key = self.panel_key(cx);
+        self.right_tabs
+            .entry(key)
+            .or_default()
+            .push(RightSurface::Subagent(id));
+        self.set_right_active(RightSurface::Subagent(id), cx);
+    }
+
     /// Fetch a finished subagent's frozen transcript blob
     /// (`{chat_id}/{doc_id}`); on ANY failure fall back to watching the doc
     /// — the blob upload is best-effort engine-side.
@@ -4821,6 +4936,9 @@ impl Shell {
         doc_id: &str,
         cx: &mut Context<Self>,
     ) -> Option<Task<()>> {
+        if crate::state::is_codex_flow_doc(chat_id) || crate::state::is_codex_flow_doc(doc_id) {
+            return None;
+        }
         let Some(engine) = self.state.read(cx).engine().cloned() else {
             self.state
                 .update(cx, |s, cx| s.watch_subagent_doc(doc_id.to_string(), cx));
@@ -19245,6 +19363,68 @@ mod right_tab_mouse_regressions {
         cx.run_until_parked();
         shell.read_with(cx, |shell, _| {
             assert_eq!(shell.harness_update_seen.len(), 2)
+        });
+    }
+
+    #[gpui::test]
+    fn codex_flow_surface_reuses_and_focuses_worker_tab(cx: &mut TestAppContext) {
+        let (shell, cx) = setup(cx);
+        shell.update(cx, |shell, cx| {
+            shell.state.update(cx, |state, _| {
+                state.local_device_id = Some("local".into());
+                state.chats = [("parent", "local"), ("remote", "laptop")]
+                    .into_iter()
+                    .map(|(id, device)| {
+                        serde_json::from_value::<zeron_proto::Chat>(serde_json::json!({
+                            "id": id, "title": id, "deviceId": device, "archived": false,
+                            "createdAt": "2026-11-22T00:00:00Z",
+                        }))
+                        .unwrap()
+                    })
+                    .collect();
+            });
+            shell.add_codex_flow_surface(
+                "parent".into(),
+                "ce825d28e48449065779".into(),
+                "lane-ui".into(),
+                zeron_proto::codex_flow::CodexFlowPhase::Working,
+                cx,
+            );
+            assert_eq!(shell.subagent_tabs.len(), 3);
+            let id = shell.subagent_seq;
+            let tab = shell.subagent_tabs.get(&id).unwrap();
+            assert_eq!(tab.doc_id, "codex-flow:local:ce825d28e48449065779:lane-ui");
+            assert_eq!(tab.title.as_ref(), "lane-ui");
+            assert_eq!(tab.harness, Some(zeron_proto::HarnessId::Codex));
+            assert_eq!(shell.resolved_right_active(cx), RightSurface::Subagent(id));
+
+            shell.add_codex_flow_surface(
+                "parent".into(),
+                "ce825d28e48449065779".into(),
+                "lane-ui".into(),
+                zeron_proto::codex_flow::CodexFlowPhase::Working,
+                cx,
+            );
+            assert_eq!(shell.subagent_tabs.len(), 3);
+            assert_eq!(shell.subagent_seq, id);
+            assert_eq!(shell.resolved_right_active(cx), RightSurface::Subagent(id));
+
+            // The same project key and card ID on another host is another
+            // worker, with its own tab and stream.
+            shell.add_codex_flow_surface(
+                "remote".into(),
+                "ce825d28e48449065779".into(),
+                "lane-ui".into(),
+                zeron_proto::codex_flow::CodexFlowPhase::Working,
+                cx,
+            );
+            assert_eq!(shell.subagent_tabs.len(), 4);
+            let remote = shell.subagent_seq;
+            assert_ne!(remote, id);
+            assert_eq!(
+                shell.subagent_tabs.get(&remote).unwrap().doc_id,
+                "codex-flow:laptop:ce825d28e48449065779:lane-ui"
+            );
         });
     }
 

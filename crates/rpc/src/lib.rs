@@ -216,6 +216,13 @@ pub mod methods {
     // its host's runtime: `{chatId, taskId}`, relay-forwardable.
     pub const STOP_BACKGROUND_TASK: &str = "StopBackgroundTask";
     pub const READ_BACKGROUND_TASK_OUTPUT: &str = "ReadBackgroundTaskOutput";
+    // Codex Flow cards a chat dispatched (`zeron_proto::codex_flow`), read
+    // from codex-flow-lite's records on the chat's host: relay-forwardable
+    // streams. `WatchCodexFlowCards` takes `{chatId, dispatches}` and yields
+    // `CodexFlowSnapshot`s; `WatchCodexFlowTranscript` takes `{chatId,
+    // projectKey, cardId}` and yields `CodexFlowTranscriptFrame`s.
+    pub const WATCH_CODEX_FLOW_CARDS: &str = "WatchCodexFlowCards";
+    pub const WATCH_CODEX_FLOW_TRANSCRIPT: &str = "WatchCodexFlowTranscript";
     // Terminals (ControlRpc, relay-forwardable; SubscribeTerminal streams).
     pub const OPEN_TERMINAL: &str = "OpenTerminal";
     pub const SUBSCRIBE_TERMINAL: &str = "SubscribeTerminal";

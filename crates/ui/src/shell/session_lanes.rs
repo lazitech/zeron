@@ -5,11 +5,15 @@
 //! section of session-card rows; clicking a row opens it in the right pane.
 //! Settled subagents fold into one "finished" row, closed until opened.
 
+use std::collections::HashMap;
 use zeron_doc::{MessagePart, SubagentStatus};
 use zeron_proto::{Chat, ChatIndicator};
 
 use super::session_info::SESSION_CARD_WIDTH;
 use super::*;
+
+mod codex_flow;
+use codex_flow::{CodexFlowLane, CodexFlowRow, StatusClass, codex_flow_dispatches, status_class};
 
 /// Rows a lane shows before "Show more" pages it, and the page size.
 const INITIAL_ROWS: usize = 8;
@@ -21,11 +25,34 @@ const PAGE_ROWS: usize = 10;
 pub(super) struct LaneState {
     chat_id: String,
     finished_open: bool,
+    codex_finished_open: bool,
     shown_chats: usize,
     shown_finished: usize,
+    shown_codex_finished: usize,
     scroll: gpui::ScrollHandle,
     /// The card's floating scrollbar, the file tree's treatment.
     bar: popover::MenuScrollbarState,
+    pub(super) codex_flow: CodexFlowWatch,
+}
+
+#[derive(Default)]
+pub(super) struct CodexFlowWatch {
+    pub snapshot: Option<zeron_proto::codex_flow::CodexFlowSnapshot>,
+    pub chat: Option<String>,
+    pub dispatches: Vec<zeron_proto::codex_flow::CodexFlowDispatch>,
+    pub failed: bool,
+    pub first_seen_ms: HashMap<String, i64>,
+    pub _watch: Option<Task<()>>,
+}
+
+fn codex_flow_watch_matches(
+    watch: &CodexFlowWatch,
+    chat_id: &str,
+    dispatches: &[zeron_proto::codex_flow::CodexFlowDispatch],
+) -> bool {
+    watch._watch.is_some()
+        && watch.chat.as_deref() == Some(chat_id)
+        && watch.dispatches == dispatches
 }
 
 impl LaneState {
@@ -280,6 +307,180 @@ fn row_title(id: String, title: SharedString) -> AnyElement {
 }
 
 impl Shell {
+    fn ensure_codex_flow_cards(
+        &mut self,
+        chat: &Chat,
+        dispatches: &[zeron_proto::codex_flow::CodexFlowDispatch],
+        cx: &mut Context<Self>,
+    ) {
+        if dispatches.is_empty() {
+            self.session_lanes.codex_flow = CodexFlowWatch::default();
+            return;
+        }
+        let watch = &mut self.session_lanes.codex_flow;
+        if codex_flow_watch_matches(watch, &chat.id, dispatches) {
+            return;
+        }
+        let same_chat = watch.chat.as_deref() == Some(chat.id.as_str());
+        let mut first_seen_ms = if same_chat { watch.first_seen_ms.clone() } else { HashMap::new() };
+        let now_ms = Utc::now().timestamp_millis();
+        for dispatch in dispatches {
+            first_seen_ms.entry(dispatch.key.clone()).or_insert(now_ms);
+        }
+        let snapshot = if same_chat { watch.snapshot.clone() } else { None };
+        let target = {
+            let state = self.state.read(cx);
+            (state.local_device_id.as_deref() != Some(chat.device_id.as_str()))
+                .then_some(chat.device_id.clone())
+        };
+        let chat_id = chat.id.clone();
+        let params = zeron_proto::codex_flow::WatchCodexFlowCardsParams {
+            chat_id: chat_id.clone(),
+            dispatches: dispatches.to_vec(),
+        };
+        *watch = CodexFlowWatch {
+            chat: Some(chat_id),
+            dispatches: dispatches.to_vec(),
+            snapshot,
+            first_seen_ms,
+            ..Default::default()
+        };
+        watch._watch = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let engine = match this.update(cx, |this, cx| {
+                    this.state.update(cx, |state, _| state.engine().cloned())
+                }) {
+                    Ok(Some(engine)) => engine,
+                    Ok(None) => {
+                        if this.update(cx, |this, cx| {
+                            this.session_lanes.codex_flow.failed = true;
+                            cx.notify();
+                        }).is_err() { return; }
+                        cx.background_executor().timer(Duration::from_secs(2)).await;
+                        continue;
+                    }
+                    Err(_) => return,
+                };
+                let mut value = serde_json::to_value(&params).unwrap_or_default();
+                if let Some(target) = &target {
+                    value["targetDeviceId"] = serde_json::Value::String(target.clone());
+                }
+                let mut failed = true;
+                if let Ok(mut rx) = engine
+                    .client()
+                    .subscribe_checked(methods::WATCH_CODEX_FLOW_CARDS, value)
+                    .await
+                {
+                    let mut delivered = false;
+                    while let Some(value) = rx.recv().await {
+                        let Ok(snapshot) = serde_json::from_value::<
+                            zeron_proto::codex_flow::CodexFlowSnapshot,
+                        >(value) else {
+                            continue;
+                        };
+                        delivered = true;
+                        if this
+                            .update(cx, |this, cx| {
+                                this.session_lanes.codex_flow.snapshot = Some(snapshot);
+                                this.session_lanes.codex_flow.failed = false;
+                                cx.notify();
+                            })
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                    failed = !delivered;
+                }
+                if this
+                    .update(cx, |this, cx| {
+                        this.session_lanes.codex_flow.failed = failed;
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+            }
+        }));
+    }
+
+    fn render_codex_flow_row(
+        &mut self,
+        row: CodexFlowRow,
+        view: gpui::EntityId,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let key = format!("session-lanes-codex-{}", row.key);
+        let mark = match status_class(row.phase) {
+            StatusClass::Active => {
+                status_mark(key.clone(), ChatIndicator::Working, view, theme, cx)
+            }
+            StatusClass::Success => {
+                status_mark(key.clone(), ChatIndicator::Completed, view, theme, cx)
+            }
+            StatusClass::Warning | StatusClass::Error => div()
+                .size(px(6.0))
+                .rounded_full()
+                .bg(if status_class(row.phase) == StatusClass::Warning {
+                    theme.warning
+                } else {
+                    theme.danger
+                })
+                .into_any_element(),
+        };
+        let card = row.card.clone();
+        let clickable = card.is_some();
+        let title = row.title.clone();
+        let label = if row.phase == zeron_proto::codex_flow::CodexFlowPhase::Working {
+            crate::transcript::format_elapsed(
+                (Utc::now().timestamp_millis() - row.started_at_ms).max(0) / 1000,
+            )
+        } else {
+            row.phase.label().to_owned()
+        };
+        let tooltip =
+            crate::settings::widgets::text_tooltip(row.tooltip(Utc::now().timestamp_millis()));
+        let selector_key = key.clone();
+        popover::picker_row(theme, false, false, key.clone())
+            .id(SharedString::from(key.clone()))
+            .debug_selector(move || selector_key)
+            .aria_label(SharedString::from(format!("Open Codex worker {}", title)))
+            .tooltip(tooltip)
+            .when(clickable, |row_el| {
+                row_el.on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    if let Some(card) = card.clone() {
+                        this.close_session_info_overlay(cx);
+                        this.add_codex_flow_surface(
+                            this.active_chat.clone(),
+                            card.project_key,
+                            card.id,
+                            card.phase,
+                            cx,
+                        );
+                    }
+                }))
+            })
+            .when(!clickable, |row_el| row_el.opacity(0.7).cursor_default())
+            .child(popover::picker_icon_slot(mark))
+            .child(harness_mark(zeron_proto::HarnessId::Codex, theme))
+            .child(row_title(format!("{key}-title"), title.into()))
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(crate::typography::ui_rems(11.0))
+                    .text_color(match status_class(row.phase) {
+                        StatusClass::Warning => theme.warning,
+                        StatusClass::Error => theme.danger,
+                        _ => theme.text_muted,
+                    })
+                    .child(label),
+            )
+    }
+
     /// Show the card with `chat_id`'s side-chat row paged in, so an inline
     /// rename has its row on screen; false when it is not one of the open
     /// chat's live side chats.
@@ -344,13 +545,21 @@ impl Shell {
     ) -> AnyElement {
         let now = Utc::now();
         self.session_lanes.follow(&chat.id);
-        let (side_chats, subagents) = {
+        let (side_chats, subagents, codex_dispatches) = {
             let state = self.state.read(cx);
             (
                 child_chat_rows(state, &chat.id, now),
                 SubagentLane::new(subagent_rows(state, &chat.id)),
+                codex_flow_dispatches(state, &chat.id),
             )
         };
+        self.ensure_codex_flow_cards(chat, &codex_dispatches, cx);
+        let codex_lane = CodexFlowLane::new_with_first_seen(
+            &codex_dispatches,
+            self.session_lanes.codex_flow.snapshot.as_ref(),
+            now.timestamp_millis(),
+            Some(&self.session_lanes.codex_flow.first_seen_ms),
+        );
         let view = cx.entity_id();
         // Subagents run on the session's own harness.
         let harness = chat.config.as_ref().map(|config| config.harness);
@@ -479,6 +688,80 @@ impl Shell {
                         lanes.shown_finished = LaneState::shown(lanes.shown_finished) + PAGE_ROWS;
                     },
                 ));
+            }
+        }
+        if !codex_dispatches.is_empty() {
+            rows.push(popover::picker_divider().into_any_element());
+            let tally = codex_lane.tally();
+            rows.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(popover::menu_heading(theme, "Codex workers")),
+                    )
+                    .child(
+                        div()
+                            .text_size(crate::typography::ui_rems(11.0))
+                            .text_color(theme.text_muted)
+                            .child(tally),
+                    )
+                    .into_any_element(),
+            );
+            if self.session_lanes.codex_flow.failed
+                && self.session_lanes.codex_flow.snapshot.is_none()
+            {
+                rows.push(
+                    div()
+                        .px(px(9.0))
+                        .py(px(5.0))
+                        .text_size(crate::typography::ui_rems(12.0))
+                        .text_color(theme.text_muted)
+                        .child("Status unavailable on this device")
+                        .into_any_element(),
+                );
+            }
+            let shown = LaneState::shown(self.session_lanes.shown_codex_finished);
+            for row in codex_lane
+                .active
+                .into_iter()
+                .chain(codex_lane.attention)
+            {
+                rows.push(
+                    self.render_codex_flow_row(row, view, theme, cx)
+                        .into_any_element(),
+                );
+            }
+            if !codex_lane.passed.is_empty() {
+                let open = self.session_lanes.codex_finished_open;
+                let passed_count = codex_lane.passed.len();
+                rows.push(
+                    self.render_codex_finished_fold(codex_lane.passed.len(), open, theme, cx)
+                        .into_any_element(),
+                );
+                if open {
+                    for row in codex_lane.passed.into_iter().take(shown) {
+                        rows.push(
+                            self.render_codex_flow_row(row, view, theme, cx)
+                                .into_any_element(),
+                        );
+                    }
+                }
+                let hidden = passed_count.saturating_sub(shown);
+                if open && hidden > 0 {
+                    rows.push(self.render_show_more(
+                        "session-lanes-codex-passed-more",
+                        hidden,
+                        theme,
+                        cx,
+                        |lanes| {
+                            lanes.shown_codex_finished =
+                                LaneState::shown(lanes.shown_codex_finished) + PAGE_ROWS;
+                        },
+                    ));
+                }
             }
         }
 
@@ -671,6 +954,41 @@ impl Shell {
                     .truncate()
                     .text_color(theme.text_muted)
                     .child(SharedString::from(format!("{count} finished"))),
+            )
+    }
+
+    fn render_codex_finished_fold(
+        &mut self,
+        count: usize,
+        open: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        popover::picker_row(theme, false, false, "session-lanes-codex-passed")
+            .id("session-lanes-codex-passed")
+            .role(gpui::Role::Button)
+            .aria_label(SharedString::from(format!(
+                "{} {count} passed Codex workers",
+                if open { "Collapse" } else { "Expand" }
+            )))
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.session_lanes.codex_finished_open = !this.session_lanes.codex_finished_open;
+                cx.notify();
+            }))
+            .child(popover::picker_icon_slot(
+                icon(icons::ALT_ARROW_RIGHT)
+                    .size(px(12.0))
+                    .text_color(theme.text_muted)
+                    .into_any_element(),
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(theme.text_muted)
+                    .child(format!("{count} passed")),
             )
     }
 
@@ -914,5 +1232,26 @@ mod tests {
         lanes.reveal_chat("other", 0);
         assert!(!lanes.finished_open);
         assert_eq!(LaneState::shown(lanes.shown_chats), INITIAL_ROWS);
+    }
+
+    #[test]
+    fn subagents_and_codex_passed_keep_independent_page_counters() {
+        let mut lanes = LaneState::default();
+        lanes.shown_finished = INITIAL_ROWS + PAGE_ROWS;
+        lanes.shown_codex_finished = INITIAL_ROWS;
+        assert_eq!(
+            LaneState::shown(lanes.shown_finished),
+            INITIAL_ROWS + PAGE_ROWS
+        );
+        assert_eq!(LaneState::shown(lanes.shown_codex_finished), INITIAL_ROWS);
+        lanes.shown_codex_finished += PAGE_ROWS;
+        assert_eq!(
+            LaneState::shown(lanes.shown_finished),
+            INITIAL_ROWS + PAGE_ROWS
+        );
+        assert_eq!(
+            LaneState::shown(lanes.shown_codex_finished),
+            INITIAL_ROWS + PAGE_ROWS
+        );
     }
 }

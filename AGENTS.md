@@ -128,6 +128,18 @@
   Codex reply also offer selection and custom answers, sent as normal follow-up
   messages while preserving drafts and staged files. See
   `docs/development/codex-questions.md`.
+- The right sidebar's lanes card has a personal **Codex workers** section. It
+  appears for chats that dispatch Codex cards with `codex-flow-lite` (the
+  gongtou workflow) and shows:
+  - a tally, plus rows for running cards, cards needing attention, and a
+    passed fold;
+  - tooltips;
+  - a live worker transcript tab.
+
+  The host only reads codex-flow-lite state, through `WatchCodexFlowCards`
+  and `WatchCodexFlowTranscript`. Preserve the section, the `codex-flow:`
+  doc-id guards, and the read-only, bounded host through upstream merges. See
+  `docs/development/codex-workers.md`.
 
 ## 以后检查官方更新的完整流程
 
@@ -177,7 +189,8 @@
 - 合并前检查上次官方基线到本地的差异，以及本轮官方变更，逐项识别个人功能。
   必须保留**全部本地开发功能**，不能只保留统计页面或仅处理发生冲突的文件。
   已知个人功能包括统计仪表盘与热力图、会话 Token 计数、原生历史统计读取、
-  Pi 历史与上下文桥接、全窗口背景和鼠标导航；这份列表不替代实际差异检查。
+  Pi 历史与上下文桥接、全窗口背景、鼠标导航和右侧栏 Codex workers 概览；
+  这份列表不替代实际差异检查。
 - 冲突按功能意图逐项整合，官方重构后将个人行为迁移到新接口。
   不要对整批冲突直接选 `ours` / `theirs`，也不要为通过编译而删除个人功能。
 - 检查合并结果，包含没有文本冲突的行为变化；保留本地设置、数据兼容性和

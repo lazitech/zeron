@@ -5671,6 +5671,9 @@ impl Transcript {
     /// [`ToolDetail`] once, off the render path. Re-entry while Loading/Ready
     /// is a no-op; Failed re-arms as a retry (the affordance label says so).
     fn spawn_blob_fetch(&mut self, blob_ref: SharedString, cx: &mut Context<Self>) {
+        if self.doc_override.as_deref().is_some_and(crate::state::is_codex_flow_doc) {
+            return;
+        }
         // Rank BEFORE the already-fetched guard: clicking a Ready ref is the
         // "show me this one again" toggle (recency bump + repaint, no
         // re-fetch) — with both a diff and an output fetched, the two

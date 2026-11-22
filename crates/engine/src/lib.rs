@@ -23,6 +23,7 @@ pub mod chat2_host;
 mod chat_persistence;
 mod cloud_accounts;
 pub mod cloud_client;
+pub mod codex_flow;
 pub mod commit_credit;
 pub mod credentials;
 pub mod deferred;

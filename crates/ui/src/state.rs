@@ -2094,7 +2094,7 @@ impl AppState {
     /// Single-flight per key; a frozen snapshot already in place wins — the
     /// watch would race the (complete) blob with a possibly-purged live doc.
     pub fn watch_subagent_doc(&mut self, doc_id: String, cx: &mut Context<Self>) {
-        if self.sub_watch_tasks.contains_key(&doc_id) {
+        if is_codex_flow_doc(&doc_id) || self.sub_watch_tasks.contains_key(&doc_id) {
             return;
         }
         let Some(handle) = self.engine.clone() else {
@@ -4523,6 +4523,11 @@ impl AppState {
     }
 }
 
+/// Codex Flow transcripts are supplied by their own stream, not host docs.
+pub(crate) fn is_codex_flow_doc(doc_id: &str) -> bool {
+    doc_id.starts_with("codex-flow:")
+}
+
 /// Observe assembly after an early attach (cloud onboarding or another viewport
 /// reaching the embedded engine over IPC). Data subscriptions wait on the same
 /// result, but their individual errors are not authoritative: older engines may
@@ -5940,6 +5945,12 @@ mod tests {
         state.unwatch_subagent_doc("sub");
         assert!(state.sub_transcript("sub").is_empty());
         assert_ne!(state.transcript_revision, before_close);
+    }
+
+    #[test]
+    fn codex_flow_doc_ids_are_not_host_subagent_docs() {
+        assert!(is_codex_flow_doc("codex-flow:project:card"));
+        assert!(!is_codex_flow_doc("chat--sub--card"));
     }
 
     fn device(id: &str, name: &str) -> Device {

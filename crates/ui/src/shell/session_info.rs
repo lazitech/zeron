@@ -443,6 +443,7 @@ impl Shell {
             // Nothing shows the totals: stop streaming every checkout's patch.
             self.session_diffs = SessionDiffs::default();
             self.session_previews = SessionPreviews::default();
+            self.session_lanes.codex_flow = crate::shell::session_lanes::CodexFlowWatch::default();
             return None;
         }
         let theme = Theme::of(cx).for_popup();
