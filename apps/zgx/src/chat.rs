@@ -538,6 +538,7 @@ struct LetGo {
     built_model: Option<Option<String>>,
     context: Option<f64>,
     context_usage: (Option<f64>, Option<f64>),
+    session_usage: Option<zeron_proto::SessionUsage>,
 }
 
 const LET_GO_KEPT: std::time::Duration = std::time::Duration::from_secs(600);
@@ -889,6 +890,7 @@ struct Open {
     heard: bool,
     context: Option<f64>,
     context_usage: (Option<f64>, Option<f64>),
+    session_usage: Option<zeron_proto::SessionUsage>,
     queue: Vec<Json>,
     waiting: Vec<Json>,
     session_seen: Json,
@@ -1465,13 +1467,13 @@ impl Chats {
         if !old.heard || old.stepping {
             return;
         }
-        let Open { id, entries, older_todo, built, built_model, context, context_usage, .. } = old;
+        let Open { id, entries, older_todo, built, built_model, context, context_usage, session_usage, .. } = old;
         let bytes = let_go_weight(&entries, &built);
         kept.retain(|held| held.id != id);
         if keeping_chats() && bytes > LET_GO_BYTES {
             return;
         }
-        kept.push(LetGo { at: std::time::Instant::now(), bytes, id, entries, older_todo, built, built_model, context, context_usage });
+        kept.push(LetGo { at: std::time::Instant::now(), bytes, id, entries, older_todo, built, built_model, context, context_usage, session_usage });
         prune_let_go(&mut kept);
         eprintln!(
             "zeron-zgx: chat: kept chats let go of: {}, {:.1} MB",
@@ -1503,6 +1505,7 @@ impl Chats {
             heard: true,
             context: held.context,
             context_usage: held.context_usage,
+            session_usage: held.session_usage,
             built: held.built,
             built_model: held.built_model,
             has_whole: true,
@@ -3390,14 +3393,12 @@ impl View {
     }
 
     fn heard_frame(self: &Rc<Self>, mut frame: Json) {
+        let mut usage_changed = false;
         let applied = 'applied: {
             let mut slot = self.open.borrow_mut();
             let Some(open) = slot.as_mut() else { return };
-            if let Some(usage) = frame.get("contextUsage").filter(|u| !u.is_null()) {
-                let (tokens, window) = (usage["tokens"].as_f64(), usage["window"].as_f64());
-                open.context = tokens.zip(window).filter(|(_, w)| *w > 0.).map(|(t, w)| (t / w).min(1.));
-                open.context_usage = (tokens, window);
-            }
+            usage_changed |= crate::session_usage::apply_frame(&mut open.session_usage, &frame);
+            usage_changed |= crate::session_usage::apply_context(&mut open.context, &mut open.context_usage, &frame);
             let mut waiting = false;
             if open.has_whole && frame["since"].as_bool() == Some(true) {
                 open.has_whole = false;
@@ -3477,8 +3478,13 @@ impl View {
             result
         };
         match applied {
-            Ok(Change::Quiet) => {}
-            Ok(Change::Words) => self.publish_draft(),
+            Ok(Change::Quiet) => {
+                if usage_changed { self.publish_session(); }
+            }
+            Ok(Change::Words) => {
+                self.publish_draft();
+                if usage_changed { self.publish_session(); }
+            }
             Ok(Change::Rows) => {
                 if self.long_to_build(&frame) {
                     self.build_in_steps();
@@ -7213,6 +7219,7 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
         ("context", open.context.map(Value::Num).unwrap_or(Value::Nil)),
         ("context_tokens", open.context_usage.0.map(Value::Num).unwrap_or(Value::Nil)),
         ("context_window", open.context_usage.1.map(Value::Num).unwrap_or(Value::Nil)),
+        ("session_usage", crate::session_usage::value(open.session_usage)),
         ("ask", ask),
         ("queue", Value::List(queue.into())),
         ("waiting", waiting_value(&open.waiting)),
@@ -10037,6 +10044,49 @@ mod tests {
     }
 
     #[test]
+    fn usage_snapshots_and_usage_only_frames_publish_and_clear_the_session() {
+        use super::{Open, View, draft_value};
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+        use zgx_script::{ScriptHost, Value, testing::TestApp};
+        let app = TestApp::new(|runtime| ScriptHost::inline(runtime, "app", "return ui.text { \"x\" }"));
+        let view = Rc::new(View {
+            session: app.host.shared("usage.session", Value::Nil),
+            messages: app.host.shared("usage.messages", Value::List(Rc::from([]))),
+            subagents: app.host.shared("usage.subagents", Value::List(Rc::from([]))),
+            draft: app.host.shared("usage.draft", draft_value("", "")),
+            rpc: RefCell::default(),
+            open: RefCell::new(Some(Open { id: "c".into(), heard: true, ..Open::default() })),
+            pending: RefCell::default(), generation: Cell::new(0), snapshot: Cell::new(false),
+        });
+        // Opening snapshots and live metadata use the same usage path.
+        view.heard_frame(serde_json::json!({
+            "reset": [], "sessionUsage": {"inputTokens": 21},
+            "contextUsage": {"tokens": 50, "window": 100}
+        }));
+        view.session.with_untracked(|session| {
+            assert_eq!(session.field("session_usage").and_then(|v| v.field("input_tokens")), Some(&Value::Num(21.0)));
+            assert_eq!(session.field("context"), Some(&Value::Num(0.5)));
+        });
+        view.heard_frame(serde_json::json!({"since": true, "sessionUsage": {"inputTokens": 42}}));
+        view.session.with_untracked(|session| {
+            assert_eq!(session.field("session_usage").and_then(|v| v.field("input_tokens")), Some(&Value::Num(42.0)));
+        });
+        view.heard_frame(serde_json::json!({"reset": []}));
+        view.session.with_untracked(|session| {
+            assert_eq!(session.field("session_usage").and_then(|v| v.field("input_tokens")), Some(&Value::Num(42.0)));
+        });
+        // A provider switch clears both cumulative counts and context occupancy.
+        view.heard_frame(serde_json::json!({"sessionUsage": null, "contextUsage": null}));
+        view.session.with_untracked(|session| {
+            assert_eq!(session.field("session_usage"), Some(&Value::Nil));
+            assert_eq!(session.field("context"), Some(&Value::Nil));
+            assert_eq!(session.field("context_tokens"), Some(&Value::Nil));
+            assert_eq!(session.field("context_window"), Some(&Value::Nil));
+        });
+    }
+
+    #[test]
     fn entry_sums_match_the_engines() {
         let a: serde_json::Value = serde_json::from_str(r#"{"id":"x","n":1.5,"p":[{"k":"t","v":null}]}"#).unwrap();
         let b: serde_json::Value = serde_json::from_str(r#"{"p":[{"v":null,"k":"t"}],"n":1.5,"id":"x"}"#).unwrap();
@@ -10437,6 +10487,22 @@ mod tests {
         }
         chats.let_go.borrow_mut().clear();
         println!("KEPT none again: {:.1} MB", footprint_mb());
+    }
+
+    #[test]
+    fn a_chat_let_go_keeps_its_usage() {
+        use super::{Chats, Open};
+        use std::rc::Rc;
+        let chats = Rc::new(Chats::default());
+        let usage = zeron_proto::SessionUsage { input_tokens: Some(42), ..Default::default() };
+        chats.keep_let_go(Some(Open {
+            id: "usage".into(), heard: true, session_usage: Some(usage),
+            context: Some(0.5), context_usage: (Some(50.0), Some(100.0)), ..Open::default()
+        }));
+        let restored = chats.take_let_go("usage").expect("chat retained");
+        assert_eq!(restored.session_usage, Some(usage));
+        assert_eq!(restored.context_usage, (Some(50.0), Some(100.0)));
+        assert_eq!(restored.context, Some(0.5));
     }
 
     #[test]

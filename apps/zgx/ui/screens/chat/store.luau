@@ -36,6 +36,7 @@ export type Session = {
 	context: number?,
 	context_tokens: number?,
 	context_window: number?,
+	session_usage: { input_tokens: number?, output_tokens: number?, cached_input_tokens: number? }?,
 	ask: Ask?,
 	queue: { any }?,
 	todos: { any }?,

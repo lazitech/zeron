@@ -21,6 +21,7 @@ local locale = require("@self/locale")
 local Tooltip = require("@self/tooltip")
 local VoiceWave = require("@self/voice_wave").VoiceWave
 local context_usage = require("@self/context_usage")
+local session_usage = require("@self/session_usage")
 local TextMetrics = require("@self/composer_metrics")
 local Draft = require("@self/draft_text")
 local Layout = require("@self/composer_layout")
@@ -34,7 +35,7 @@ type ViewGeometry = {
 	controls: Layout.Controls,
 }
 
-export type Usage = context_usage.Usage
+export type Usage = session_usage.Usage
 
 export type Device = {
 	value: string,
@@ -634,6 +635,7 @@ local function ring(used: number | () -> number, usage: (() -> Usage?)?, side: (
 	local function build(at: string?): Node
 		return ui.row {
 			id = "composer-context",
+			gap = "$space.1",
 			h = CHIP_H,
 			px = "$zeron.space.tight",
 			items = "center",
@@ -641,10 +643,11 @@ local function ring(used: number | () -> number, usage: (() -> Usage?)?, side: (
 			hover = { bg = "$hover" },
 			focusable = usage ~= nil,
 			label = locale.t("ds.composer.context_used"),
-			tooltip = if usage then context_usage.Card { usage = usage } else nil,
+			tooltip = if usage then session_usage.Card { usage = usage } else nil,
 			tooltip_placement = if at then { side = at, align = "end", offset = 8 } else nil,
 			tooltip_delay = 150,
 			context_usage.Ring { fraction = fraction },
+			if usage then session_usage.Total { usage = usage } else nil,
 		}
 	end
 	if not usage then
@@ -2272,7 +2275,7 @@ return ui.component(function(props: Props): Node
 				if props.usage
 					then ui.show(function(): boolean
 						local u = (props.usage :: () -> Usage?)()
-						return u ~= nil and u.window ~= nil and u.window > 0
+						return session_usage.has_any_usage(u)
 					end, ring(0, props.usage, side))
 					elseif props.context then ring(props.context, nil, side)
 					else nil,

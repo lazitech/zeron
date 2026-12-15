@@ -6,9 +6,9 @@ fn ui_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ui"))
 }
 
-const FRAMED: &[&str] = &["HoverCard.Card", "HoverCard.Tip", "Tooltip", "context_usage.Card"];
+const FRAMED: &[&str] = &["HoverCard.Card", "HoverCard.Tip", "Tooltip", "context_usage.Card", "session_usage.Card"];
 
-const ON_FRAME: &[&str] = &["ds/tooltip.luau", "ds/context_usage.luau"];
+const ON_FRAME: &[&str] = &["ds/tooltip.luau", "ds/context_usage.luau", "ds/session_usage.luau"];
 
 fn luau_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {

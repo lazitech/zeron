@@ -1,6 +1,7 @@
 -- The window's one composer, wired: it travels between a new chat (lifted to a little over the page's middle, opened out, its menus below) and a session (docked a
 
 local ds = require("@ds")
+local SessionUsage = require("@ds/session_usage")
 local Draft = require("@ds/draft_text")
 local Dictation = require("@app/screens/chat/dictation")
 local motion = require("@ds/motion")
@@ -1155,11 +1156,7 @@ local function Composer(): Node
 			on_account = accounts.on_account,
 			on_accounts_open = accounts.on_accounts_open,
 			usage = function(): ds.ComposerUsage?
-				local s = open()
-				if not s or (s.context_tokens == nil and s.context_window == nil) then
-					return nil
-				end
-				return { tokens = s.context_tokens, window = s.context_window }
+				return SessionUsage.of(open())
 			end,
 			over_art = function(): boolean
 				return shown_new() and art.showing:get()

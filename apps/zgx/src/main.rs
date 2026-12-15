@@ -38,6 +38,7 @@ mod projects;
 mod quit_prompt;
 mod relaunch;
 mod session_home;
+mod session_usage;
 mod sessions;
 mod settings;
 #[cfg(target_os = "macos")]

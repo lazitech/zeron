@@ -669,6 +669,12 @@
         "capacity": "{n} token capacity",
         "waiting": "Waiting for context usage",
         "unreported": "Context usage not reported by this agent yet"
+      },
+      "session": {
+        "total": "Session tokens",
+        "input": "Input tokens",
+        "output": "Output tokens",
+        "cache": "Cache hit rate"
       }
     },
     "markdown": {
