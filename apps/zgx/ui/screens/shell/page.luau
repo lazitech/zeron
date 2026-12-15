@@ -64,11 +64,19 @@ return function(props: Props): Node
 	end
 
 	local view = ui.presence(function(): string
+		if route.chat:get().name == "statistics" then
+			return "statistics"
+		end
 		if route.chat:get().name == "plugin" then
 			return "none"
 		end
 		return if in_session() then "session" else "home"
 	end, function(kind: string): Node
+		if kind == "statistics" then
+			return boundary.screen(boundary.named("statistics.title"), "@app/screens/statistics", function(stats): Node
+				return stats.Page()
+			end)
+		end
 		if kind == "none" then
 			return ui.div {}
 		end
@@ -223,7 +231,9 @@ return function(props: Props): Node
 	local chat_screen = boundary.load("@app/screens/chat")
 	if chat_screen and chat_screen.Composer then
 		table.insert(pane, boundary.screen(boundary.named("shell.boundary.screen.composer"), "@app/screens/chat", function(c): Node
-			return c.Composer()
+			return ui.show(function(): boolean
+				return route.chat:get().name ~= "statistics"
+			end, c.Composer())
 		end, { pass = true }))
 	end
 	table.insert(pane, ui.div {})

@@ -14,6 +14,7 @@ function M.setup()
 	end)
 	ui.theme.tokens {
 		zeron = {
+			statistics = require("@self/statistics_tokens"),
 			space = { hair = 2, tight = 6, snug = 10 },
 			inset = {
 				gap = 4,

@@ -41,6 +41,7 @@ mod session_home;
 mod session_usage;
 mod sessions;
 mod settings;
+mod statistics;
 #[cfg(target_os = "macos")]
 mod system_sound;
 mod terminal;
@@ -678,6 +679,7 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         github::install(cx, &host);
         cloud::install(cx, &host);
         sessions::install(cx, &host);
+        statistics::install(&host);
         updates::install(&host);
         projects::install(&host);
         files::install(cx, &host);
