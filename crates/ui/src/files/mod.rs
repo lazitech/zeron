@@ -31,6 +31,8 @@ mod media_preview;
 pub mod model;
 pub mod mutations;
 mod pdf_preview;
+mod pdf_process;
+pub mod pdf_worker;
 pub mod preview;
 mod rename;
 pub mod search;

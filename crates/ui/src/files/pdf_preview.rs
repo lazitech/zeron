@@ -1,95 +1,23 @@
 //! Read-only PDF pages fetched from the device that owns the workspace.
 use super::client::{FilesClientError, WorkspaceFilesClient};
+use super::{
+    pdf_process::{self, Worker},
+    pdf_worker::{MAX_PIXELS, MAX_SIDE, Raster},
+};
 use crate::theme::Theme;
 use gpui::{
     App, Context, FocusHandle, Render, RenderImage, ScrollHandle, StyledImage, Task, Window, div,
     img, prelude::*, px,
 };
-use hayro::{
-    hayro_syntax::{LoadPdfError, Pdf},
-    vello_cpu::{color::palette::css::WHITE, peniko::ImageAlphaType},
-};
-use std::{collections::HashMap, panic::AssertUnwindSafe, sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 const GAP: f32 = 12.0;
-// One BGRA frame in RAM and one copy in the window's atlas.
-const MAX_PIXELS: usize = 64 * 1024 * 1024 / 8;
-const MAX_SIDE: f32 = 4096.0;
-const INVALID: &str = "This PDF is damaged or unsupported.";
+const TRANSFER_TIMEOUT: Duration = Duration::from_secs(180);
+const WORKER_TIMEOUT: Duration = Duration::from_secs(30);
 
 struct Document {
-    pdf: Arc<Pdf>,
     // Cumulative heights at unit width, excluding the fixed gap between pages.
-    // A width change needs no PDF access or traversal of off-screen pages.
     offsets: Vec<f64>,
-}
-
-fn guarded<T>(run: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    std::panic::catch_unwind(AssertUnwindSafe(run)).unwrap_or_else(|_| Err(INVALID.into()))
-}
-
-fn parse(bytes: Vec<u8>) -> Result<Document, String> {
-    guarded(|| {
-        let pdf = Pdf::new(bytes).map_err(|e| match e {
-            LoadPdfError::Decryption(_) => {
-                "Encrypted or password-protected PDFs cannot be previewed."
-            }
-            LoadPdfError::Invalid => INVALID,
-        })?;
-        if pdf.pages().is_empty() {
-            return Err("This PDF has no readable pages.".into());
-        }
-        let mut offsets = Vec::with_capacity(pdf.pages().len() + 1);
-        offsets.push(0.0);
-        let mut total = 0.0;
-        for page in pdf.pages().iter() {
-            let (w, h) = page.render_dimensions();
-            let ratio = h / w;
-            if !ratio.is_finite() || !(1.0 / MAX_SIDE..=MAX_SIDE).contains(&ratio) {
-                return Err("Unsupported PDF page dimensions.".into());
-            }
-            total += f64::from(ratio);
-            offsets.push(total);
-        }
-        Ok(Document {
-            pdf: Arc::new(pdf),
-            offsets,
-        })
-    })
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct Raster {
-    index: usize,
-    width: u32,
-    height: u32,
-}
-
-fn rasterize(pdf: &Pdf, request: Raster) -> Result<Arc<RenderImage>, String> {
-    guarded(|| {
-        let page = pdf.pages().get(request.index).ok_or(INVALID)?;
-        let (w, h) = page.render_dimensions();
-        // Hayro truncates the scaled dimensions. Target the interior of the
-        // requested pixel interval to avoid rounding down by one pixel.
-        let pixmap = hayro::render(
-            page,
-            &hayro::RenderCache::new(),
-            &Default::default(),
-            &Default::default(),
-            &hayro::PixmapSettings {
-                x_scale: (request.width as f32 + 0.001) / w,
-                y_scale: (request.height as f32 + 0.001) / h,
-                bg_color: WHITE,
-            },
-        );
-        let mut bytes = pixmap.take_rgba8(ImageAlphaType::AlphaPremultiplied);
-        for pixel in bytes.chunks_exact_mut(4) {
-            pixel.swap(0, 2);
-        }
-        let frame =
-            image::RgbaImage::from_raw(request.width, request.height, bytes).ok_or(INVALID)?;
-        Ok(Arc::new(RenderImage::new([image::Frame::new(frame)])))
-    })
 }
 
 #[derive(Default, Clone, Copy, PartialEq)]
@@ -135,7 +63,7 @@ impl Document {
         let mut pages = Vec::new();
         while index + 1 < self.offsets.len() && self.top(index, width) < top + height + margin {
             let h = self.height(index, width);
-            let factor = scale.min(MAX_SIDE / width.max(h));
+            let factor = scale.min(MAX_SIDE as f32 / width.max(h));
             pages.push(Raster {
                 index,
                 width: (width * factor).round().max(1.0) as u32,
@@ -175,6 +103,7 @@ pub(super) struct PdfPreview {
     client: WorkspaceFilesClient,
     scroll: ScrollHandle,
     viewport: Viewport,
+    worker: Option<Worker>,
     document: Option<Document>,
     pages: HashMap<Raster, Arc<RenderImage>>,
     wanted: Vec<Raster>,
@@ -196,21 +125,6 @@ fn read_error(error: FilesClientError) -> String {
     }
 }
 
-async fn with_timeout<T>(
-    executor: &gpui::BackgroundExecutor,
-    work: impl Future<Output = Result<T, String>>,
-) -> Result<T, String> {
-    match futures::future::select(
-        Box::pin(work),
-        Box::pin(executor.timer(Duration::from_secs(30))),
-    )
-    .await
-    {
-        futures::future::Either::Left((result, _)) => result,
-        futures::future::Either::Right(_) => Err("PDF preview timed out.".into()),
-    }
-}
-
 impl PdfPreview {
     pub fn new(path: String, client: WorkspaceFilesClient, cx: &mut Context<Self>) -> Self {
         cx.on_release(|view, cx| view.release(cx)).detach();
@@ -220,6 +134,7 @@ impl PdfPreview {
             client,
             scroll: ScrollHandle::new(),
             viewport: Viewport::default(),
+            worker: None,
             document: None,
             pages: HashMap::new(),
             wanted: Vec::new(),
@@ -248,6 +163,7 @@ impl PdfPreview {
         self.generation = self.generation.wrapping_add(1);
         self.task = None;
         self.resize = None;
+        self.worker = None;
         self.document = None;
         self.wanted.clear();
         self.evict_unused(cx);
@@ -281,10 +197,34 @@ impl PdfPreview {
         let client = self.client.clone();
         self.task = Some(cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
-            let result = with_timeout(&executor, async {
-                let (_, bytes) = client.read_preview(path).await.map_err(read_error)?;
-                executor.spawn(async move { parse(bytes) }).await
-            })
+            let result = async {
+                let (_, bytes) = match futures::future::select(
+                    Box::pin(client.read_preview(path)),
+                    executor.timer(TRANSFER_TIMEOUT),
+                )
+                .await
+                {
+                    futures::future::Either::Left((result, _)) => result.map_err(read_error)?,
+                    futures::future::Either::Right(_) => {
+                        return Err("PDF transfer timed out.".to_string());
+                    }
+                };
+                let ready = this
+                    .update(cx, |view, _| {
+                        if generation != view.generation {
+                            return None;
+                        }
+                        let (worker, ready) =
+                            Worker::start(pdf_process::command().ok()?, bytes).ok()?;
+                        view.worker = Some(worker);
+                        Some(ready)
+                    })
+                    .ok()
+                    .flatten()
+                    .ok_or("Could not start the PDF renderer.")?;
+                let offsets = ready.wait(executor.timer(WORKER_TIMEOUT)).await?;
+                Ok(Document { offsets })
+            }
             .await;
             let _ = this.update(cx, |view, cx| {
                 if view.generation != generation {
@@ -293,7 +233,10 @@ impl PdfPreview {
                 view.task = None;
                 match result {
                     Ok(document) => view.document = Some(document),
-                    Err(error) => view.error = Some(error),
+                    Err(error) => {
+                        view.worker = None;
+                        view.error = Some(error);
+                    }
                 }
                 cx.notify();
             });
@@ -342,29 +285,26 @@ impl PdfPreview {
         let Some(&request) = self.wanted.iter().find(|p| !self.pages.contains_key(p)) else {
             return;
         };
-        let pdf = self.document.as_ref().unwrap().pdf.clone();
+        let Some(worker) = &self.worker else { return };
+        let response = worker.render(request);
         let generation = self.generation;
         self.task = Some(cx.spawn(async move |this, cx| {
-            let executor = cx.background_executor().clone();
-            let result = with_timeout(
-                &executor,
-                executor.spawn(async move { rasterize(&pdf, request) }),
-            )
-            .await;
+            let result = response
+                .wait(cx.background_executor().timer(WORKER_TIMEOUT))
+                .await;
             let _ = this.update(cx, |view, cx| {
                 if generation != view.generation {
                     return;
                 }
                 view.task = None;
-                if view.wanted.contains(&request) {
-                    match result {
-                        Ok(image) => {
-                            view.pages.insert(request, image);
-                        }
-                        Err(error) => {
-                            view.release(cx);
-                            view.error = Some(error);
-                        }
+                match result {
+                    Ok(image) if view.wanted.contains(&request) => {
+                        view.pages.insert(request, image);
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        view.release(cx);
+                        view.error = Some(error);
                     }
                 }
                 cx.notify();
@@ -453,14 +393,14 @@ impl Render for PdfPreview {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::client::{FilesRequestContext, WorkspaceFilesTransport};
     use super::*;
     use serde_json::{Value, json};
     use std::fmt::Write as _;
     use zeron_rpc::RpcError;
 
-    fn test_pdf(count: usize) -> Vec<u8> {
+    pub(in crate::files) fn test_pdf(count: usize) -> Vec<u8> {
         let kids = (4..4 + count)
             .map(|n| format!("{n} 0 R "))
             .collect::<String>();
@@ -492,9 +432,16 @@ mod tests {
         pdf.into_bytes()
     }
 
-    #[test]
-    fn renders_a_red_rectangle_on_white_at_device_resolution() {
-        let document = parse(test_pdf(1)).unwrap();
+    #[tokio::test]
+    async fn renders_a_red_rectangle_on_white_at_device_resolution() {
+        let _guard = pdf_process::TEST_LOCK.lock().unwrap();
+        let (worker, ready) = Worker::start(pdf_process::command().unwrap(), test_pdf(1)).unwrap();
+        let document = Document {
+            offsets: ready
+                .wait(tokio::time::sleep(WORKER_TIMEOUT))
+                .await
+                .unwrap(),
+        };
         let viewport = Viewport {
             width: 150.0,
             height: 200.0,
@@ -502,7 +449,11 @@ mod tests {
             scale: 2.0,
         };
         let request = document.nearby(viewport)[0];
-        let image = rasterize(&document.pdf, request).unwrap();
+        let image = worker
+            .render(request)
+            .wait(tokio::time::sleep(WORKER_TIMEOUT))
+            .await
+            .unwrap();
         assert_eq!(
             image.size(0),
             gpui::size(gpui::DevicePixels(300), gpui::DevicePixels(150))
@@ -513,23 +464,26 @@ mod tests {
         assert_eq!(bytes[center..center + 4], [0, 0, 255, 255]);
     }
 
-    #[test]
-    fn invalid_pdf_renderer_panic_and_old_engine_are_readable_errors() {
-        assert!(parse(b"%PDF-1.4\nmalformed".to_vec()).is_err());
+    #[tokio::test]
+    async fn invalid_pdf_renderer_panic_and_old_engine_are_readable_errors() {
+        let _guard = pdf_process::TEST_LOCK.lock().unwrap();
         let encrypted = String::from_utf8(test_pdf(1)).unwrap().replace(
             "/Root 1 0 R",
             "/Root 1 0 R /Encrypt << /Filter /Unsupported >>",
         );
-        assert!(
-            parse(encrypted.into_bytes())
-                .err()
-                .unwrap()
-                .contains("Encrypted")
-        );
-        assert_eq!(
-            guarded::<()>(|| panic!("bad renderer")).unwrap_err(),
-            INVALID
-        );
+        for (bytes, expected) in [
+            (b"%PDF-1.4\nmalformed".to_vec(), "damaged"),
+            (encrypted.into_bytes(), "Encrypted"),
+        ] {
+            let (_worker, ready) = Worker::start(pdf_process::command().unwrap(), bytes).unwrap();
+            assert!(
+                ready
+                    .wait(tokio::time::sleep(WORKER_TIMEOUT))
+                    .await
+                    .unwrap_err()
+                    .contains(expected)
+            );
+        }
         let error = read_error(FilesClientError::Request(
             "Unsupported workspace image format".into(),
         ));
@@ -538,7 +492,9 @@ mod tests {
 
     #[test]
     fn layout_reserves_gaps_and_limits_work_and_retained_pixels() {
-        let document = parse(test_pdf(100)).unwrap();
+        let document = Document {
+            offsets: (0..=100).map(|index| index as f64 * 0.5).collect(),
+        };
         assert_eq!(document.top(1, 400.0) - document.top(0, 400.0), 200.0 + GAP);
         let viewport = Viewport {
             width: 400.0,
@@ -591,6 +547,9 @@ mod tests {
 
     #[gpui::test]
     fn outside_pdf_loads_from_owner_scrolls_and_releases_pages(cx: &mut gpui::TestAppContext) {
+        let _guard = pdf_process::TEST_LOCK.lock().unwrap();
+        // The real pipe thread wakes the executor outside its deterministic scheduler.
+        cx.executor().allow_parking();
         cx.update(|cx| cx.set_global(Theme::dark()));
         let client = WorkspaceFilesClient::with_transport(
             Arc::new(OutsidePdf),
@@ -605,7 +564,6 @@ mod tests {
                 checkout_id: None,
             },
         );
-        let executor = cx.executor();
         let (view, cx) =
             cx.add_window_view(|_, cx| PdfPreview::new("/outside/report.pdf".into(), client, cx));
         let draw = |cx: &mut gpui::VisualTestContext| {
@@ -615,11 +573,21 @@ mod tests {
             });
             cx.run_until_parked();
         };
-        draw(cx);
-        draw(cx);
-        executor.advance_clock(Duration::from_millis(150));
-        draw(cx);
-        draw(cx);
+        let wait_for_page = |index, cx: &mut gpui::VisualTestContext| {
+            let start = std::time::Instant::now();
+            loop {
+                draw(cx);
+                if view.read_with(cx, |view, _| {
+                    assert!(view.error.is_none(), "{:?}", view.error);
+                    view.pages.keys().any(|page| page.index == index)
+                }) {
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_secs(10));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        wait_for_page(0, cx);
         view.update(cx, |view, cx| {
             assert!(view.error.is_none(), "{:?}", view.error);
             assert!(view.pages.keys().any(|page| page.index == 0));
@@ -627,13 +595,13 @@ mod tests {
             view.scroll.set_offset(-view.scroll.max_offset());
             cx.notify();
         });
-        draw(cx);
-        draw(cx);
-        draw(cx);
+        wait_for_page(19, cx);
         view.update(cx, |view, cx| {
             assert!(view.pages.keys().all(|page| page.index > 0));
             assert!(view.pages.keys().any(|page| page.index == 19));
+            let pid = pdf_process::test_pid(view.worker.as_ref().unwrap());
             view.suspend(cx);
+            pdf_process::assert_reaped(pid);
             assert!(view.pages.is_empty() && view.document.is_none() && view.task.is_none());
             view.activate(cx);
             assert!(view.task.is_some());
