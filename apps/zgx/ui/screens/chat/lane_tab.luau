@@ -85,6 +85,10 @@ function M.icon(_tab: any): string
 	return "side-chat"
 end
 
+function M.is_worker(tab: any): boolean
+	return tab.kind == "subagent" and type(tab.chat) == "string" and string.sub(tab.chat, 1, 11) == "codex-flow:"
+end
+
 local function project_of(tab: any, picked: State<string?>): any
 	local chat = tab.chat
 	local parent = lanes.unsent:get()[chat]
@@ -1111,7 +1115,14 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		end, { w_full = true, grow = 1, min_h = 0 })
 		else make_transcript()
 	if tab.kind == "subagent" then
-		return ui.column { id = `lane-{slot}`, class = "lane-tab subagent-tab", provide = { session = chat }, grow = 1, w_full = true, min_h = 0, relative = true, transcript, find.Bar() }
+		return ui.column {
+			id = `lane-{slot}`, class = "lane-tab subagent-tab", provide = { session = chat }, grow = 1, w_full = true, min_h = 0, relative = true,
+			ui.show(function(): boolean
+				local s = view.session:get()
+				return s ~= nil and s.id == chat and s.codex_flow_unavailable == true
+			end, ui.text { locale.t("ds.codex_workers.unavailable"), px = "$space.3", py = "$space.2", text_size = "$font.size.sm", color = "$text.secondary" }),
+			transcript, find.Bar(),
+		}
 	end
 	return ui.column {
 		id = `lane-{slot}`,

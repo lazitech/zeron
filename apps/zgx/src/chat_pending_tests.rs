@@ -16,6 +16,8 @@ fn pending_chat() -> (TestApp, Rc<View>, Sending) {
         )
     });
     let view = Rc::new(View {
+        codex_flow: crate::codex_flow::Surface::default(),
+        worker_parent: RefCell::default(),
         session: app.host.shared("test.session", Value::Nil),
         messages: app.host.shared("test.messages", Value::Nil),
         draft: app.host.shared("test.draft", Value::Nil),
@@ -261,6 +263,8 @@ fn switch_chat_view(chat_id: &str) -> (TestApp, Rc<View>, Vec<Json>) {
         )
     });
     let view = Rc::new(View {
+        codex_flow: crate::codex_flow::Surface::default(),
+        worker_parent: RefCell::default(),
         session: app.host.shared("test.session", Value::Nil),
         messages: app.host.shared("test.messages", Value::Nil),
         draft: app.host.shared("test.draft", Value::Nil),

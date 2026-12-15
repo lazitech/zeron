@@ -1157,6 +1157,43 @@
         "attachments": "没有与“{q}”匹配的附件"
       },
       "placeholder": "搜索文件、对话和附件"
+    },
+    "codex_workers": {
+      "heading": "Codex 工作人员",
+      "running": "{n} 个运行中",
+      "passed": "{n} 个已通过",
+      "attention": "{n} 个待检查",
+      "unavailable": "此设备上的状态不可用",
+      "open": "打开 Codex 工作人员 {title}",
+      "expand": "展开 {n} 个已通过的 Codex 工作人员",
+      "collapse": "收起 {n} 个已通过的 Codex 工作人员",
+      "attempt": "第 {n} 次尝试",
+      "tests": "测试 {status}",
+      "review": "审查 {status}",
+      "findings": "审查：{n, plural, other {# 个发现}}",
+      "phase": {
+        "working": "工作中",
+        "reviewing": "审查中",
+        "pending": "正在启动",
+        "passed": "已通过",
+        "noChanges": "无更改",
+        "needsChanges": "需要更改",
+        "testsFailed": "测试失败",
+        "testsUnverified": "测试未验证",
+        "partial": "部分完成",
+        "blocked": "受阻",
+        "error": "错误",
+        "interrupted": "已中断"
+      },
+      "result_status": {
+        "passed": "已通过",
+        "failed": "失败",
+        "needs_changes": "需要更改",
+        "tests_failed": "失败",
+        "tests_unverified": "未验证",
+        "running": "运行中",
+        "skipped": "已跳过"
+      }
     }
   },
   "settings": {

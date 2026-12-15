@@ -9,6 +9,8 @@ mod appshots;
 mod auth;
 mod carried_settings;
 mod chat;
+mod codex_flow;
+mod codex_flow_rows;
 mod cloud;
 mod dev;
 mod dictation;

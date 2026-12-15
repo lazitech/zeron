@@ -1157,6 +1157,43 @@
         "attachments": "No attachments match “{q}”"
       },
       "placeholder": "Search files, chats, attachments"
+    },
+    "codex_workers": {
+      "heading": "Codex workers",
+      "running": "{n} running",
+      "passed": "{n} passed",
+      "attention": "{n} to check",
+      "unavailable": "Status unavailable on this device",
+      "open": "Open Codex worker {title}",
+      "expand": "Expand {n} passed Codex workers",
+      "collapse": "Collapse {n} passed Codex workers",
+      "attempt": "attempt {n}",
+      "tests": "Tests {status}",
+      "review": "Review {status}",
+      "findings": "Review: {n, plural, one {# finding} other {# findings}}",
+      "phase": {
+        "working": "Working",
+        "reviewing": "Reviewing",
+        "pending": "Starting",
+        "passed": "Passed",
+        "noChanges": "No changes",
+        "needsChanges": "Needs changes",
+        "testsFailed": "Tests failed",
+        "testsUnverified": "Tests unverified",
+        "partial": "Partial",
+        "blocked": "Blocked",
+        "error": "Error",
+        "interrupted": "Interrupted"
+      },
+      "result_status": {
+        "passed": "passed",
+        "failed": "failed",
+        "needs_changes": "needs changes",
+        "tests_failed": "tests failed",
+        "tests_unverified": "tests unverified",
+        "running": "running",
+        "skipped": "skipped"
+      }
     }
   },
   "settings": {

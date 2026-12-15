@@ -75,6 +75,8 @@ function M.subagents_of(messages: { any }): { any }
 end
 
 local published = ui.shared("chat.subagents", {} :: { any })
+local workers = ui.shared("chat.codex_flow.rows", {} :: { any })
+local workers_unavailable = ui.shared("chat.codex_flow.unavailable", false)
 local subagents = ui.computed(function(): { any }
 	local out: { any } = {}
 	for _, s in published:get() do
@@ -360,6 +362,20 @@ function M.Card(): Node
 		subagents = function(): { any }
 			local s = store.session:get()
 			return if s and s.id == session() then M.subagents() else {}
+		end,
+		workers = function(): { any }
+			local s = store.session:get()
+			return if s and s.id == session() then workers:get() else {}
+		end,
+		workers_unavailable = function(): boolean
+			local s = store.session:get()
+			return s ~= nil and s.id == session() and workers_unavailable:get()
+		end,
+		on_open_worker = function(worker: any)
+			local s = session()
+			if s and worker.doc then
+				M.open(s, { kind = "subagent", id = worker.doc, title = worker.title, data = { frozen = false, parent = s } })
+			end
 		end,
 		on_new = function()
 			M.new_side_chat(session())
