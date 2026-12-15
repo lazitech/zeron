@@ -5,6 +5,15 @@ local GoalCommands = require("@app/screens/chat/goal_commands")
 local calls = ui.state("goal_send_calls", {} :: { any })
 local reject = ui.state("goal_send_reject", nil :: string?)
 
+ui.command {
+	id = "goal_open_created",
+	title = "Reopen the chat created by a first goal",
+	run = function()
+		local first = calls:peek()[1]
+		if first then require("@app/screens/shell/route").open_session(first.session) end
+	end,
+}
+
 local Invocations = require("@app/screens/chat/invocations") :: any
 Invocations.read = function(_harness: string, _target: any): any
 	return { after = function(_: any, done: (any) -> ())

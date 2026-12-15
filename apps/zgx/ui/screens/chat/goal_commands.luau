@@ -51,4 +51,9 @@ function M.error(err: any): string?
 	return if type(err) == "table" and type(err.message) == "string" then err.message elseif type(err) == "string" then err else nil
 end
 
+function M.immediate(session: any, harness: string?, text: string): boolean
+	return M.is_goal(harness, text)
+		and (not session or session.running ~= true or session.harness == "codex")
+end
+
 return M

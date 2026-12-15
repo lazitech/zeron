@@ -21,8 +21,17 @@ pub(crate) fn validate(prompt: &str, has_attachments: bool) -> Result<(), &'stat
     Ok(())
 }
 
-pub(crate) fn should_queue(running: bool, fresh: bool, is_goal: bool) -> bool {
-    running && !fresh && !is_goal
+pub(crate) fn should_queue(
+    running: bool,
+    fresh: bool,
+    is_goal: bool,
+    running_harness: Option<&str>,
+    requested_harness: Option<&str>,
+) -> bool {
+    let live_codex_goal = is_goal
+        && running_harness == Some("codex")
+        && requested_harness == running_harness;
+    running && if is_goal { !live_codex_goal } else { !fresh }
 }
 
 #[derive(Default)]
@@ -95,10 +104,10 @@ mod tests {
     fn goal_commands_bypass_queue_but_other_prompts_do_not() {
         for prompt in ["/goal", "/goal pause", "/goal resume", "/goal clear", "/goal work"] {
             assert!(is_goal(Some("codex"), prompt));
-            assert!(!should_queue(true, false, is_goal(Some("codex"), prompt)));
+            assert!(!should_queue(true, false, is_goal(Some("codex"), prompt), Some("codex"), Some("codex")));
         }
-        assert!(should_queue(true, false, is_goal(Some("codex"), "ordinary prompt")));
-        assert!(should_queue(true, false, is_goal(Some("claudeCode"), "/goal pause")));
+        assert!(should_queue(true, false, is_goal(Some("codex"), "ordinary prompt"), Some("codex"), Some("codex")));
+        assert!(should_queue(true, false, is_goal(Some("claudeCode"), "/goal pause"), Some("claudeCode"), Some("claudeCode")));
         assert!(!is_goal(Some("codex"), "    /goal pause"));
         assert_eq!(validate("/goal", true), Err(ATTACHMENTS_ERROR));
         let skill = zeron_proto::invocation::Invocation::Skill {
@@ -107,5 +116,18 @@ mod tests {
         assert_eq!(validate(&format!("/goal use {}", skill.link()), false), Err(SKILLS_ERROR));
         let command = zeron_proto::invocation::Invocation::Command { name: "goal".into() };
         assert!(is_goal(Some("codex"), &format!("{} pause", command.link())));
+    }
+
+    #[test]
+    fn goal_does_not_interrupt_a_different_or_unknown_running_provider() {
+        let goal = is_goal(Some("codex"), "/goal pause");
+        // The queued request retains the Codex config and waits for Claude's turn.
+        assert!(should_queue(true, false, goal, Some("claude-code"), Some("codex")));
+        assert!(should_queue(true, true, goal, Some("claude-code"), Some("codex")));
+        assert!(should_queue(true, false, goal, None, Some("codex")));
+        // A pending switch away from Codex must also wait for the current turn.
+        assert!(should_queue(true, false, true, Some("codex"), Some("claude-code")));
+        assert!(!should_queue(false, false, goal, Some("claude-code"), Some("codex")));
+        assert!(!should_queue(true, true, false, Some("claude-code"), Some("codex")));
     }
 }

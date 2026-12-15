@@ -3983,7 +3983,13 @@ impl View {
             .collect();
         let words = crate::appshots::with_appshots(&words, &shots);
         let prompt = with_attachments(&words, &paths, images);
-        if crate::goal_snapshot::should_queue(chats.running(&id), fresh, is_goal) {
+        // The unmerged chat config identifies the current provider; `config`
+        // may instead contain a provider picked for this message. Never route
+        // a goal into a live turn when those providers differ or are unknown.
+        if crate::goal_snapshot::should_queue(
+            chats.running(&id), fresh, is_goal,
+            chat["config"]["harness"].as_str(), config["harness"].as_str(),
+        ) {
             self.forget_pending(&id, &message_id);
             self.publish_messages();
             let mut params = json!({ "chatId": id, "text": words, "holdForTurnEnd": true });

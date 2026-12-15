@@ -432,6 +432,24 @@ function M.restore_cargo_of(key: string, list: { any })
 	set_cargo(key, all)
 end
 
+-- Restore staged context to its chat even before that chat's composer opens.
+function M.restore_context_of(key: string, cargo: { any }, quotes: { [string]: string })
+	ui.batch(function()
+		M.restore_cargo_of(key, cargo)
+		local showing = here:peek() == key
+		local draft = kept:peek()[key]
+		local merged = table.clone(if showing then M.quotes:peek() else (if draft then draft.quotes else nil) or {})
+		for token, passage in quotes do
+			merged[token] = passage
+		end
+		if showing then
+			M.quotes:set(merged)
+		else
+			kept:set_key({ key, "quotes" }, merged)
+		end
+	end)
+end
+
 function M.insert_cargo_chips(items: { any }, target: { text: State<string>, atoms: State<{ ComposerAtoms.AtomEntry }> }?)
 	if #items == 0 then
 		return

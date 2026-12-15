@@ -814,7 +814,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			local harness = Completions.agent_of(model:get(), s) or (if s then s.harness else nil)
 			if harness ~= "codex" then return false end
 			local encoded = ComposerAtoms.encode(draft:get(), atoms:get())
-			return GoalCommands.is_goal(harness, Invocations.encode(encoded))
+			return GoalCommands.immediate(s, harness, Invocations.encode(encoded))
 		end,
 		on_stop = function()
 			store.interrupt(chat)
