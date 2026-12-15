@@ -3050,7 +3050,8 @@ pub(crate) fn status_dot_color(status: ChatIndicator, theme: &Theme) -> gpui::Hs
         // Non-done statuses sit well below full
         // strength: at full alpha the colored words shouted across the
         // whole sidebar (user request) — only Done keeps its pop.
-        ChatIndicator::Working => theme.busy.opacity(0.55),
+        // (Waiting reads as Working here: `display_status_for`.)
+        ChatIndicator::Working | ChatIndicator::Waiting => theme.busy.opacity(0.55),
         // Blue: "asking you a question" must read differently from "busy
         // working" at a glance.
         ChatIndicator::AwaitingInput => theme.accent.opacity(0.6),
@@ -7287,6 +7288,7 @@ impl Shell {
                 zeron_proto::view::cloud_repository_id(&self.state.read(cx).spaces, repo)
             }),
             github_repo: github_repo.clone(),
+            icon: None,
             created_at: Utc::now(),
         };
         self.state.update(cx, |s, cx| {
@@ -9173,9 +9175,11 @@ mod tests {
             harness_session_cwd: None,
             harness_session_harness: None,
             parent_chat_id: None,
+            child_kind: None,
             space_id: None,
             last_seen_at: None,
             room_gen: None,
+            sleep: None,
         }
     }
 

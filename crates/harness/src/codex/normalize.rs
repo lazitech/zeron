@@ -6,7 +6,10 @@
 //! types) are accepted, and unknown item types map to nothing.
 
 use serde_json::Value;
-use zeron_proto::{AgentEvent, DoneStatus, SessionUsage, TodoItem, TodoStatus, ToolCall};
+use zeron_proto::{
+    AgentEvent, DoneStatus, SessionUsage, TodoItem, TodoStatus, ToolCall, ToolReview,
+    ToolReviewStatus,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Phase {
@@ -95,6 +98,35 @@ impl ReasoningStream {
         events.push(AgentEvent::ReasoningDelta { text });
         events
     }
+}
+
+/// `item/autoApprovalReview/started` and `/completed` (Auto's reviewer,
+/// codex's auto-review): its verdict on the call it names, for the call's
+/// part. Nothing for a review that names no call (a network check) or that
+/// was aborted with its turn. (Codex marks this payload unstable: read
+/// tolerantly, and an unknown status is no verdict.)
+pub(crate) fn auto_review_event(params: &Value) -> Option<AgentEvent> {
+    let id = str_field(params, &["targetItemId", "target_item_id"]);
+    if id.is_empty() {
+        return None;
+    }
+    let review = params.get("review")?;
+    let status = match str_field(review, &["status"]).as_str() {
+        "inProgress" | "in_progress" => ToolReviewStatus::Reviewing,
+        "approved" => ToolReviewStatus::Approved,
+        "denied" => ToolReviewStatus::Denied,
+        "timedOut" | "timed_out" => ToolReviewStatus::TimedOut,
+        _ => return None,
+    };
+    let text = |keys: &[&str]| Some(str_field(review, keys)).filter(|s| !s.trim().is_empty());
+    Some(AgentEvent::ToolReviewed {
+        id,
+        review: ToolReview {
+            status,
+            risk: text(&["riskLevel", "risk_level"]),
+            reason: text(&["rationale"]),
+        },
+    })
 }
 
 pub(crate) fn item_id(params: &Value) -> String {
@@ -346,6 +378,9 @@ fn tool_lifecycle(phase: Phase, id: String, call: ToolCall, is_error: bool) -> V
                 is_error,
                 output: None,
                 diff: None,
+                preview_paths: Vec::new(),
+                image_payloads: Vec::new(),
+                exit_code: None,
             },
         ],
     }
@@ -475,6 +510,9 @@ pub(crate) fn map_item(phase: Phase, item: &Value) -> Vec<AgentEvent> {
                     is_error: error.is_some(),
                     output: None,
                     diff: None,
+                    preview_paths: Vec::new(),
+                    image_payloads: Vec::new(),
+                    exit_code: None,
                 },
             ];
             if let Some(message) = error {
@@ -504,14 +542,23 @@ pub(crate) fn map_item(phase: Phase, item: &Value) -> Vec<AgentEvent> {
                 },
             }],
             Phase::Completed => {
+                // Absent when the command never ran (declined) or Codex lost
+                // it; the doc keeps the output's tail (see zeron-doc's
+                // `command_output_tail`), this its end only.
                 let exit_code = field(item, &["exitCode", "exit_code"])
                     .and_then(Value::as_i64)
-                    .unwrap_or(0);
+                    .and_then(|code| i32::try_from(code).ok());
+                let output = field(item, &["aggregatedOutput", "aggregated_output"])
+                    .and_then(Value::as_str)
+                    .and_then(zeron_proto::command_output_cap);
                 vec![AgentEvent::ToolResult {
                     id,
-                    is_error: status == "failed" || exit_code != 0,
-                    output: None,
+                    is_error: status == "failed" || exit_code.is_some_and(|code| code != 0),
+                    output,
                     diff: None,
+                    preview_paths: Vec::new(),
+                    image_payloads: Vec::new(),
+                    exit_code,
                 }]
             }
         },
@@ -567,6 +614,9 @@ pub(crate) fn map_item(phase: Phase, item: &Value) -> Vec<AgentEvent> {
                 is_error: status == "failed",
                 output: None,
                 diff: None,
+                preview_paths: Vec::new(),
+                image_payloads: Vec::new(),
+                exit_code: None,
             }],
         },
         "webSearch" | "web_search" => tool_lifecycle(
@@ -1022,6 +1072,47 @@ mod tests {
     }
 
     #[test]
+    fn auto_review_notifications_become_reviews_on_their_call() {
+        let completed = json!({
+            "threadId": "t", "turnId": "u", "reviewId": "r", "targetItemId": "call_1",
+            "review": { "status": "denied", "riskLevel": "high", "rationale": "Deletes files outside the workspace." },
+            "action": { "type": "command", "command": "rm -rf ~/x", "cwd": "/w", "source": "shell" }
+        });
+        assert_eq!(
+            auto_review_event(&completed),
+            Some(AgentEvent::ToolReviewed {
+                id: "call_1".into(),
+                review: ToolReview {
+                    status: ToolReviewStatus::Denied,
+                    risk: Some("high".into()),
+                    reason: Some("Deletes files outside the workspace.".into()),
+                },
+            })
+        );
+        let started = json!({ "targetItemId": "call_1", "review": { "status": "inProgress" } });
+        assert!(matches!(
+            auto_review_event(&started),
+            Some(AgentEvent::ToolReviewed {
+                review: ToolReview {
+                    status: ToolReviewStatus::Reviewing,
+                    risk: None,
+                    reason: None
+                },
+                ..
+            })
+        ));
+        // A network check names no call; an aborted review is no verdict.
+        assert_eq!(
+            auto_review_event(&json!({ "targetItemId": null, "review": { "status": "approved" } })),
+            None
+        );
+        assert_eq!(
+            auto_review_event(&json!({ "targetItemId": "c", "review": { "status": "aborted" } })),
+            None
+        );
+    }
+
+    #[test]
     fn reasoning_parts_preserve_chunking_and_existing_paragraph_breaks() {
         let mut stream = ReasoningStream::default();
         let mut text = String::new();
@@ -1070,6 +1161,88 @@ mod tests {
         assert_eq!(delta_text(&json!({})), None);
     }
 
+    /// A command's aggregated output and exit code ride its result, and the
+    /// doc keeps only their tail: 10 lines / 1 KB, flagged, redacted.
+    #[test]
+    fn command_execution_output_folds_to_a_short_tail() {
+        let output: String = (1..=400)
+            .map(|i| format!("line {i}: compiling crate-{i}\n"))
+            .collect::<String>()
+            + "error: GITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789 rejected\n";
+        let mut parts = Vec::new();
+        for event in map_item(
+            Phase::Started,
+            &json!({"type": "commandExecution", "id": "c1", "command": "cargo build"}),
+        )
+        .into_iter()
+        .chain(map_item(
+            Phase::Completed,
+            &json!({"type": "commandExecution", "id": "c1", "status": "failed",
+                    "exitCode": 101, "aggregatedOutput": output}),
+        )) {
+            zeron_doc::fold_event_into_parts(&mut parts, &event);
+        }
+        let zeron_doc::MessagePart::Tool {
+            is_error,
+            output: Some(tail),
+            output_bytes,
+            output_truncated,
+            exit_code,
+            ..
+        } = &parts[0]
+        else {
+            panic!("no tail: {parts:?}");
+        };
+        assert!(*is_error);
+        assert_eq!(*exit_code, Some(101));
+        assert!(*output_truncated);
+        assert_eq!(*output_bytes, Some(output.len() as u64));
+        assert!(tail.lines().count() <= 10, "{} lines", tail.lines().count());
+        assert!(tail.len() <= 1024, "{} bytes", tail.len());
+        assert!(tail.contains("line 400: compiling crate-400"));
+        assert!(!tail.contains("line 300:"));
+        assert!(!tail.contains("ghp_abcdef"), "token survived: {tail}");
+        assert!(tail.contains("[redacted]"));
+    }
+
+    /// Codex's other tools (an MCP call here) still leave no output in the doc.
+    #[test]
+    fn a_non_command_tool_keeps_no_output() {
+        let mut parts = Vec::new();
+        for event in [
+            AgentEvent::ToolCall {
+                id: "m1".into(),
+                call: ToolCall::Mcp {
+                    server: "s".into(),
+                    tool: "t".into(),
+                    input: None,
+                },
+            },
+            AgentEvent::ToolResult {
+                image_payloads: Vec::new(),
+                preview_paths: Vec::new(),
+                id: "m1".into(),
+                is_error: false,
+                output: Some("secret file contents\n".repeat(10)),
+                diff: None,
+                exit_code: Some(0),
+            },
+        ] {
+            zeron_doc::fold_event_into_parts(&mut parts, &event);
+        }
+        assert!(matches!(
+            &parts[0],
+            zeron_doc::MessagePart::Tool {
+                output: None,
+                output_bytes: None,
+                exit_code: None,
+                output_truncated: false,
+                resolved: true,
+                ..
+            }
+        ));
+    }
+
     #[test]
     fn command_execution_maps_exit_code_to_error() {
         let started = map_item(
@@ -1096,6 +1269,9 @@ mod tests {
                 is_error: true,
                 output: None,
                 diff: None,
+                preview_paths: Vec::new(),
+                image_payloads: Vec::new(),
+                exit_code: Some(2),
             }]
         );
     }
@@ -1137,6 +1313,9 @@ mod tests {
                     is_error: true,
                     output: None,
                     diff: None,
+                    preview_paths: Vec::new(),
+                    image_payloads: Vec::new(),
+                    exit_code: None,
                 },
             ]
         );
@@ -1181,6 +1360,9 @@ mod tests {
                         is_error: false,
                         output: None,
                         diff: None,
+                        preview_paths: Vec::new(),
+                        image_payloads: Vec::new(),
+                        exit_code: None,
                     },
                 ]
             );
@@ -1215,6 +1397,9 @@ mod tests {
                     is_error: false,
                     output: None,
                     diff: None,
+                    preview_paths: Vec::new(),
+                    image_payloads: Vec::new(),
+                    exit_code: None,
                 },
             ]
         );

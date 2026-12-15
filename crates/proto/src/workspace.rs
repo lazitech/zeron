@@ -35,6 +35,21 @@ pub mod capabilities {
     /// rows and answers `StopBackgroundTask` / `ReadBackgroundTaskOutput`
     /// (forwarding them, for a chat another device hosts).
     pub const BACKGROUND_TASKS_V1: &str = "background-tasks-v1";
+    /// The host serves the zgx interface (Zeron.app's beta): `AccessToken`,
+    /// plugins and templates, the ACP registry, `setSpaceIcon`,
+    /// `PostNotification`, `TerminalStatus` and change-request threads. The
+    /// interface asks for it on connect and offers Stable on an engine
+    /// without it.
+    pub const ZGX_INTERFACE_V1: &str = "zgx-interface-v1";
+    /// The host's `UpdateStatus` says how it's installed and whether another
+    /// device can update it (`install`, `canApplyRemotely`, and why not).
+    /// Older hosts don't say: a client can't tell without trying.
+    pub const UPDATE_ABILITY_V1: &str = "update-ability-v1";
+    /// The host looks in the edge's attachment store for bytes a message names
+    /// (`/blob/{chatId}/attachments/{uploadId}`). A sender holds a message for
+    /// such a host until its bytes are stored; older hosts get them over the
+    /// peer link, as they always did.
+    pub const ATTACHMENT_STORE_V1: &str = "attachment-store-v1";
 
     pub const CURRENT: &[&str] = &[
         COMPOSER_REFERENCES_V1,
@@ -48,11 +63,40 @@ pub mod capabilities {
         SIDEBAR_SECTION_ORDER_V1,
         PROVIDER_SWITCH_V1,
         BACKGROUND_TASKS_V1,
+        ZGX_INTERFACE_V1,
+        UPDATE_ABILITY_V1,
+        ATTACHMENT_STORE_V1,
         crate::voice::remote::CAPABILITY,
     ];
 
     pub fn current() -> Vec<String> {
         CURRENT.iter().map(|value| (*value).to_string()).collect()
+    }
+}
+
+/// The marker in the data dir that keeps chats on this device while signed
+/// in: an engine started with it opens the local workspace even with a saved
+/// session, so chats, the chat list and projects never join the account's
+/// rooms. Read once, as the engine starts; changing it takes a restart.
+pub const KEEP_CHATS_LOCAL_FILE: &str = "keep-chats-local";
+
+/// Whether this device keeps its chats local while signed in.
+pub fn keeps_chats_local(data_dir: &std::path::Path) -> bool {
+    data_dir.join(KEEP_CHATS_LOCAL_FILE).exists()
+}
+
+/// Keep this device's chats local while signed in (`true`), or let a signed-in
+/// engine sync them again (`false`). Takes effect at the engine's next start.
+pub fn set_keep_chats_local(data_dir: &std::path::Path, on: bool) -> std::io::Result<()> {
+    let marker = data_dir.join(KEEP_CHATS_LOCAL_FILE);
+    if on {
+        std::fs::create_dir_all(data_dir)?;
+        std::fs::write(marker, b"")
+    } else {
+        match std::fs::remove_file(marker) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            other => other,
+        }
     }
 }
 
@@ -80,6 +124,12 @@ pub struct EngineInfo {
     /// Supported protocol/document features. Missing on older engines.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capabilities: Vec<String>,
+    /// Which build of the engine this is: its git commit and when its
+    /// executable was built (`zeron-engine --build-id` says the same of a
+    /// binary on disk), so a client that started it can tell it's older than
+    /// the one it would start now. Absent on older engines: unknown, stale.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<String>,
 }
 
 impl EngineInfo {
@@ -114,6 +164,7 @@ mod tests {
             workspace_scope: WorkspaceScope::Local,
             cursor_sdk_version: Some("1.0.31".into()),
             capabilities: capabilities::current(),
+            build: None,
         };
         assert_eq!(
             serde_json::to_value(&info).unwrap(),
@@ -133,6 +184,9 @@ mod tests {
                     "sidebar-section-order-v1",
                     "provider-switch-v1",
                     "background-tasks-v1",
+                    "zgx-interface-v1",
+                    "update-ability-v1",
+                    "attachment-store-v1",
                     "voice-client-media-v1"
                 ],
             })

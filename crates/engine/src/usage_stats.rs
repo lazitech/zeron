@@ -95,6 +95,7 @@ impl AgentIdentity {
             HarnessId::Antigravity => "Antigravity",
             HarnessId::Muse => "Muse Code",
             HarnessId::Mock => "Mock",
+            HarnessId::Registry(agent) => agent.registry_id(),
         };
         Self {
             id,

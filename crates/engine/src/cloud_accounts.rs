@@ -279,6 +279,7 @@ fn to_agent_account(
         }),
         active,
         usage_windows: windows,
+        codex_reset_credits: None,
         usage_fetched_at: fetched_at,
         usage_error: if reconnect {
             Some("Sign in again — Cloud can no longer use this login".into())
@@ -446,6 +447,7 @@ mod tests {
             display_name: None,
             organization: None,
             plan: Some("Max".into()),
+            avatar_url: None,
             authorized_devices: vec!["cloud-1".into()],
             created_at: 1,
             updated_at: 2,

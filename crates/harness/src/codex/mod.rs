@@ -156,16 +156,57 @@ fn agent_tools_off() -> [(String, Value); 3] {
 /// to the user's `mcp_servers` table.
 fn codex_mcp_overrides(mcp: &zeron_proto::McpServer) -> Vec<(String, Value)> {
     let key = |field: &str| format!("mcp_servers.{}.{field}", mcp.name);
-    vec![
-        (key("command"), mcp.command.clone().into()),
-        (key("args"), json!(mcp.args)),
-        (key("env"), json!(mcp.env)),
+    // The engine serves Zeron's tools itself over Streamable HTTP, which
+    // Codex speaks: no server process. These overrides ride `thread/start`
+    // on the app-server's stdin, never the command line.
+    let transport = match &mcp.http {
+        Some(http) => vec![
+            (key("url"), http.url.clone().into()),
+            (key("http_headers"), json!(http.headers)),
+        ],
+        None => vec![
+            (key("command"), mcp.command.clone().into()),
+            (key("args"), json!(mcp.args)),
+            (key("env"), json!(mcp.env)),
+        ],
+    };
+    transport.into_iter().chain([
         // Our injected server's tools are Zeron's own: approve them in every
         // access mode, so Codex neither rejects a call under `never` nor
         // asks about one under the others.
         (key("default_tools_approval_mode"), "approve".into()),
-    ]
+        // Codex gives up on a tool call after 60 s by default, and a Zeron
+        // `wait_for_turn` (or a send that waits) may block for up to an hour
+        // while another chat works: past the longest wait, plus margin.
+        (key("tool_timeout_sec"), ZERON_TOOL_TIMEOUT_SECS.into()),
+        // A cold start (a fresh machine paging the binary in) can outlast
+        // the 10 s default before the server answers `initialize`.
+        (key("startup_timeout_sec"), 30.into()),
+    ])
+    .collect()
 }
+
+/// Dotted `thread/start` config overrides for the plugins' native MCP
+/// servers ([`RunRequest::extra_mcp`]). Unlike Zeron's own server they get no
+/// `default_tools_approval_mode`: their tools are a plugin's, so Codex asks
+/// (or refuses) under the chat's access mode like any user-configured server.
+fn codex_extra_mcp_overrides(extras: &[zeron_proto::McpServer]) -> Vec<(String, Value)> {
+    extras
+        .iter()
+        .flat_map(|mcp| {
+            let key = |field: &str| format!("mcp_servers.{}.{field}", mcp.name);
+            [
+                (key("command"), mcp.command.clone().into()),
+                (key("args"), json!(mcp.args)),
+                (key("env"), json!(mcp.env)),
+            ]
+        })
+        .collect()
+}
+
+/// The longest a Zeron MCP tool may take: its longest wait (an hour) plus
+/// margin for the reply.
+const ZERON_TOOL_TIMEOUT_SECS: u64 = 3600 + 120;
 
 /// A ready-to-spawn `codex login` command for the engine's account flow.
 ///
@@ -191,6 +232,19 @@ pub struct CodexHarness {
     interrupt_grace: Duration,
     /// Grace between SIGTERM and SIGKILL.
     kill_grace: Duration,
+    /// App-servers started before their chat's first message
+    /// ([`Harness::prewarm`]), by key: launched and past `initialize`.
+    warm: std::sync::Mutex<std::collections::HashMap<String, WarmServer>>,
+}
+
+/// A parked warm start: the app-server, initialized, and what it was
+/// launched from (its binary, folder and environment: all a launch takes —
+/// the thread's model, modes and MCP servers ride `thread/start`).
+struct WarmServer {
+    exe: PathBuf,
+    cwd: String,
+    env: std::collections::BTreeMap<String, String>,
+    server: AppServer,
 }
 
 impl Default for CodexHarness {
@@ -200,6 +254,7 @@ impl Default for CodexHarness {
             executable: None,
             interrupt_grace: Duration::from_secs(2),
             kill_grace: Duration::from_secs(3),
+            warm: Default::default(),
         }
     }
 }
@@ -207,6 +262,28 @@ impl Default for CodexHarness {
 impl CodexHarness {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The binary a launch runs: the physical release, pinned for this
+    /// process and its voice helper (an installer may move the current
+    /// symlink while this runtime stays warm), its version checked.
+    async fn launch_executable(&self) -> Result<PathBuf, HarnessError> {
+        let exe = plain_executable(
+            self.resolve_executable()?
+                .canonicalize()
+                .map_err(HarnessError::Io)?,
+        );
+        // Cached per binary; a fixed test executable is never version-probed.
+        if self.executable.is_none() {
+            let probe = exe.clone();
+            let version =
+                tokio::task::spawn_blocking(move || crate::executable::binary_version(&probe))
+                    .await
+                    .ok()
+                    .flatten();
+            check_codex_version(version.as_ref())?;
+        }
+        Ok(exe)
     }
 
     /// Use a fixed CLI binary instead of PATH/known-location resolution.
@@ -260,7 +337,7 @@ impl CodexHarness {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        let mut child = cmd.spawn().map_err(|e| {
+        let mut child = crate::process::spawn_agent(&mut cmd).map_err(|e| {
             crate::executable::spawn_error(e, cwd, || crate::executable::binary_hint(&exe))
         })?;
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
@@ -313,7 +390,7 @@ impl CodexHarness {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        let mut child = cmd.spawn().map_err(|e| {
+        let mut child = crate::process::spawn_agent(&mut cmd).map_err(|e| {
             crate::executable::spawn_error(e, None, || crate::executable::binary_hint(&exe))
         })?;
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
@@ -421,12 +498,27 @@ fn run_access(request: &RunRequest) -> AccessMode {
 /// supervised, asks before anything but codex's known-safe reads (under
 /// `"on-request"` a sandboxed `rm -rf` or `git push` would run unasked).
 /// A title run never asks and never writes, whatever its chat's mode.
+/// Auto writes the workspace and asks on request, and its requests go to
+/// codex's auto-review rather than the person ([`approvals_reviewer`]).
 fn permissions(access: AccessMode, title_only: bool) -> (&'static str, SandboxLevel) {
     match access {
         _ if title_only => ("never", SandboxLevel::ReadOnly),
         AccessMode::FullAccess => ("never", SandboxLevel::DangerFullAccess),
+        AccessMode::Auto => ("on-request", SandboxLevel::WorkspaceWrite),
         AccessMode::AutoAcceptEdits => ("untrusted", SandboxLevel::WorkspaceWrite),
         AccessMode::Supervised => ("untrusted", SandboxLevel::ReadOnly),
+    }
+}
+
+/// Who answers a run's approval requests: codex's auto-review in Auto (it
+/// escalates what it won't decide), the person in the other asking modes,
+/// and nobody to name in full access or a title run (they never ask).
+fn approvals_reviewer(access: AccessMode, title_only: bool) -> Option<&'static str> {
+    match access {
+        _ if title_only => None,
+        AccessMode::FullAccess => None,
+        AccessMode::Auto => Some("auto_review"),
+        AccessMode::Supervised | AccessMode::AutoAcceptEdits => Some("user"),
     }
 }
 
@@ -611,8 +703,10 @@ fn parse_model_list_page(result: &Value) -> (Vec<(Model, bool)>, Option<String>)
         let options = model_service_tier(item).into_iter().collect();
         models.push((
             Model {
+                default: false,
                 id: id.to_owned(),
                 label,
+                provider: None,
                 description,
                 reasoning_levels,
                 options,
@@ -712,7 +806,7 @@ impl Harness for CodexHarness {
     /// Supervised asks before what codex does not know to be safe, and
     /// auto-accept edits before stepping outside the workspace sandbox.
     fn access_modes(&self) -> &[AccessMode] {
-        &AccessMode::ALL
+        &AccessMode::WITH_AUTO
     }
     /// Codex's own `plan` collaboration mode.
     fn supports_plan(&self) -> bool {
@@ -806,7 +900,91 @@ impl Harness for CodexHarness {
         request: RunRequest,
         controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
-        self.run_with_mode(request, controls, false, false).await
+        self.run_with_mode(request, controls, false, false, None).await
+    }
+
+    /// An app-server waits for its client once `initialize` is answered:
+    /// started that far, it has done its startup and asked no model anything
+    /// (the thread is started with the first message, from its config).
+    fn prewarms(&self) -> bool {
+        true
+    }
+
+    async fn prewarm(&self, key: &str, mut request: RunRequest) -> Result<(), HarnessError> {
+        self.discard_warm(key).await;
+        let exe = self.launch_executable().await?;
+        request.sandbox = permissions(run_access(&request), false).1;
+        let mut server = spawn_app_server(&exe, &request)?;
+        // The same handshake a run makes (`run_session`), opt-outs first;
+        // bounded, so a stuck app-server never holds the warm start open.
+        let mut opt_out = true;
+        loop {
+            let handshake = server.client.request("initialize", initialize_params(opt_out));
+            let answered = tokio::time::timeout(WARM_HANDSHAKE, handshake)
+                .await
+                .unwrap_or_else(|_| {
+                    Err(HarnessError::Protocol("codex app-server: initialize timed out".into()))
+                });
+            match answered {
+                Ok(_) => break,
+                Err(_) if !server.client.is_closed() && std::mem::take(&mut opt_out) => continue,
+                Err(error) => {
+                    server.client.close_stdin_for_teardown();
+                    shutdown_child(&mut server.child, self.kill_grace).await;
+                    return Err(error);
+                }
+            }
+        }
+        server.client.notify("initialized", None);
+        let warm = WarmServer {
+            exe,
+            cwd: request.cwd.clone(),
+            env: request.env.clone(),
+            server,
+        };
+        let replaced = lock_warm(&self.warm).insert(key.to_owned(), warm);
+        if let Some(old) = replaced {
+            spawn_retire(old, self.kill_grace);
+        }
+        Ok(())
+    }
+
+    async fn run_warm(
+        &self,
+        key: &str,
+        request: RunRequest,
+        controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        let mut warm = lock_warm(&self.warm).remove(key);
+        let alive = warm
+            .as_mut()
+            .is_some_and(|w| matches!(w.server.child.try_wait(), Ok(None)) && !w.server.client.is_closed());
+        let exe = self.launch_executable().await.ok();
+        let server = match warm {
+            Some(w)
+                if alive
+                    && exe.as_ref() == Some(&w.exe)
+                    && w.cwd == request.cwd
+                    && w.env == request.env =>
+            {
+                Some(w.server)
+            }
+            Some(w) => {
+                tracing::info!(target: "zeron_harness::codex", key, "warm start not used; starting afresh");
+                spawn_retire(w, self.kill_grace);
+                None
+            }
+            None => None,
+        };
+        self.run_with_mode(request, controls, false, false, server).await
+    }
+
+    /// Ends once the app-server has.
+    async fn discard_warm(&self, key: &str) {
+        let warm = lock_warm(&self.warm).remove(key);
+        if let Some(warm) = warm {
+            retire(warm, self.kill_grace).await;
+        }
     }
 
     async fn start_idle(
@@ -814,7 +992,7 @@ impl Harness for CodexHarness {
         request: RunRequest,
         controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
-        self.run_with_mode(request, controls, false, true).await
+        self.run_with_mode(request, controls, false, true, None).await
     }
 
     async fn run_title(
@@ -826,12 +1004,39 @@ impl Harness for CodexHarness {
         request.worktree = None;
         request.attachments.clear();
         request.mcp = None;
+        request.extra_mcp.clear();
         request.model_options.clear();
         // Its policy never asks; anything that still would is the person's.
         request.auto_approve = false;
         request.access = AccessMode::Supervised;
         request.plan = false;
-        self.run_with_mode(request, controls, true, false).await
+        self.run_with_mode(request, controls, true, false, None).await
+    }
+}
+
+fn lock_warm<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// How long a warm start waits for its app-server's `initialize` answer.
+const WARM_HANDSHAKE: Duration = Duration::from_secs(30);
+
+/// End a warm start no message reached.
+async fn retire(warm: WarmServer, kill_grace: Duration) {
+    let WarmServer { server, .. } = warm;
+    let AppServer { mut child, client, .. } = server;
+    client.close_stdin_for_teardown();
+    shutdown_child(&mut child, kill_grace).await;
+}
+
+/// [`retire`], in the background.
+fn spawn_retire(warm: WarmServer, kill_grace: Duration) {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => {
+            handle.spawn(retire(warm, kill_grace));
+        }
+        // (No runtime: the child is killed on drop.)
+        Err(_) => drop(warm),
     }
 }
 
@@ -842,6 +1047,7 @@ impl CodexHarness {
         controls: RunControls,
         title_only: bool,
         idle: bool,
+        warm: Option<AppServer>,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         let native = command_request(&request.prompt, "")?;
         if native
@@ -858,40 +1064,40 @@ impl CodexHarness {
                 "Codex commands cannot include attachments; send them in a separate prompt".into(),
             ));
         }
-        // Pin the physical release for this process and its voice helper: an
-        // installer may move the current symlink while this runtime stays warm.
-        let exe = plain_executable(
-            self.resolve_executable()?
-                .canonicalize()
-                .map_err(HarnessError::Io)?,
-        );
-        // Cached per binary; a fixed test executable is never version-probed.
+        let exe = self.launch_executable().await?;
+        // Goal snapshots need codex-cli 0.166.0 or newer. The version probe is
+        // cached per binary (`launch_executable` just ran it); a fixed test
+        // executable is never version-probed.
         let probe_goals = if self.executable.is_none() {
             let probe = exe.clone();
-            let version =
-                tokio::task::spawn_blocking(move || crate::executable::binary_version(&probe))
-                    .await
-                    .ok()
-                    .flatten();
-            check_codex_version(version.as_ref())?;
-            version.is_some_and(|version| version >= semver::Version::new(0, 166, 0))
+            tokio::task::spawn_blocking(move || crate::executable::binary_version(&probe))
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|version| version >= semver::Version::new(0, 166, 0))
         } else {
             false
         };
         // The sandbox is the access mode's (see [`permissions`]), never the
         // request's own level.
         request.sandbox = permissions(run_access(&request), title_only).1;
+        // A warm start (`prewarm`) is launched and initialized already.
+        let initialized = warm.is_some();
         let AppServer {
             child,
             client,
             incoming,
             stderr_tail,
-        } = spawn_app_server(&exe, &request)?;
+        } = match warm {
+            Some(server) => server,
+            None => spawn_app_server(&exe, &request)?,
+        };
         let (event_tx, event_rx) = mpsc::channel::<Result<AgentEvent, HarnessError>>(256);
         tokio::spawn(run_session(Session {
             title_only,
             idle,
             probe_goals,
+            initialized,
             executable: exe,
             child,
             client,
@@ -933,7 +1139,7 @@ fn spawn_app_server(exe: &Path, request: &RunRequest) -> Result<AppServer, Harne
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    let mut child = cmd.spawn().map_err(|e| {
+    let mut child = crate::process::spawn_agent(&mut cmd).map_err(|e| {
         let cwd = (!request.cwd.is_empty()).then(|| Path::new(&request.cwd));
         crate::executable::spawn_error(e, cwd, || crate::executable::binary_hint(exe))
     })?;
@@ -1138,6 +1344,8 @@ struct Session {
     /// The installed CLI is known to support goal snapshots. Older drivers
     /// remain usable without probing methods their protocol does not have.
     probe_goals: bool,
+    /// Its app-server answered `initialize` already (a warm start).
+    initialized: bool,
     child: Child,
     client: RpcClient,
     incoming: mpsc::Receiver<Incoming>,
@@ -1416,6 +1624,7 @@ async fn run_session(session: Session) {
         title_only,
         idle,
         probe_goals,
+        initialized,
         mut child,
         mut client,
         mut incoming,
@@ -1442,7 +1651,7 @@ async fn run_session(session: Session) {
     // configured `approvals_reviewer` could otherwise hand them to an AI
     // reviewer instead.
     let (approval_policy, sandbox) = permissions(run_access(&request), title_only);
-    let asks_person = |live: &RunRequest| !title_only && !run_access(live).is_full_access();
+    let reviewer = |live: &RunRequest| approvals_reviewer(run_access(live), title_only);
     let start_tier = service_tier(&request);
 
     let start_params = {
@@ -1490,10 +1699,17 @@ async fn run_session(session: Session) {
                 overrides.extend(agent_tools_off());
             }
         }
+        if !title_only && !request.extra_mcp.is_empty() {
+            p.entry("config")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .expect("thread/start config overrides are an object")
+                .extend(codex_extra_mcp_overrides(&request.extra_mcp));
+        }
         p.insert("approvalPolicy".into(), approval_policy.into());
         p.insert("sandbox".into(), sandbox_mode(sandbox).into());
-        if asks_person(&request) {
-            p.insert("approvalsReviewer".into(), "user".into());
+        if let Some(reviewer) = reviewer(&request) {
+            p.insert("approvalsReviewer".into(), reviewer.into());
         }
         if let Some(model) = &request.model {
             p.insert("model".into(), Value::String(model.clone()));
@@ -1508,6 +1724,9 @@ async fn run_session(session: Session) {
     let mut attempt = 0;
     let mut opt_out = true;
     loop {
+        if initialized {
+            break;
+        }
         let handshake = client.request("initialize", initialize_params(opt_out));
         let failed = tokio::select! {
             res = handshake => match res {
@@ -1613,7 +1832,9 @@ async fn run_session(session: Session) {
         shutdown_child(&mut child, kill_grace).await;
         return;
     }
-    client.notify("initialized", None);
+    if !initialized {
+        client.notify("initialized", None);
+    }
 
     // ---- thread + first turn (interruptible) ------------------------------
     let setup = async {
@@ -1750,8 +1971,8 @@ async fn run_session(session: Session) {
         let (approval_policy, sandbox) = permissions(run_access(live), title_only);
         p.insert("approvalPolicy".into(), approval_policy.into());
         p.insert("sandboxPolicy".into(), sandbox_policy_value(sandbox));
-        if asks_person(live) {
-            p.insert("approvalsReviewer".into(), "user".into());
+        if let Some(reviewer) = reviewer(live) {
+            p.insert("approvalsReviewer".into(), reviewer.into());
         }
         // Reasoning summaries stream (`item/reasoning/summaryTextDelta`) only
         // when asked for — without this codex "thinks" in silence for minutes:
@@ -2026,6 +2247,15 @@ async fn run_session(session: Session) {
                         if params["threadId"].as_str() == Some(thread_id.as_str()) {
                             goal_active = false;
                             if !send(&event_tx, AgentEvent::GoalSnapshot { goal: None }).await { break 'main; }
+                        }
+                    }
+
+                    // Auto's reviewer on a call: shown on the call.
+                    "item/autoApprovalReview/started" | "item/autoApprovalReview/completed" => {
+                        if let Some(event) = normalize::auto_review_event(&params)
+                            && !send(&event_tx, event).await
+                        {
+                            break 'main;
                         }
                     }
 
@@ -3366,6 +3596,14 @@ use crate::{Signal, send_signal, shutdown_child};
 mod tests {
     use super::*;
 
+    /// Codex takes a steer mid-command in its own turn, so a steer must not
+    /// interrupt: a backgrounded command's call stays open for the rest of
+    /// its turn, and the stop would abort a turn that was only writing.
+    #[test]
+    fn a_steer_stays_in_the_turn() {
+        assert!(!CodexHarness::new().steer_stops_tool());
+    }
+
     #[test]
     fn shown_commands_drop_the_login_shell() {
         assert_eq!(
@@ -3420,6 +3658,7 @@ mod tests {
             worktree: None,
             resume: None,
             env: Default::default(),
+            extra_mcp: Vec::new(),
         }
     }
 
@@ -3449,7 +3688,24 @@ mod tests {
             wire(AccessMode::Supervised, false),
             ("untrusted", "read-only", json!({"type": "readOnly"}))
         );
-        for access in AccessMode::ALL {
+        // Auto asks on request, and auto-review answers (it escalates what
+        // it won't decide); the other asking modes name the person.
+        assert_eq!(
+            wire(AccessMode::Auto, false),
+            (
+                "on-request",
+                "workspace-write",
+                json!({"type": "workspaceWrite", "networkAccess": true})
+            )
+        );
+        assert_eq!(approvals_reviewer(AccessMode::Auto, false), Some("auto_review"));
+        assert_eq!(approvals_reviewer(AccessMode::AutoAcceptEdits, false), Some("user"));
+        assert_eq!(approvals_reviewer(AccessMode::Supervised, false), Some("user"));
+        assert_eq!(approvals_reviewer(AccessMode::FullAccess, false), None);
+        for access in AccessMode::WITH_AUTO {
+            assert_eq!(approvals_reviewer(access, true), None);
+        }
+        for access in AccessMode::WITH_AUTO {
             assert_eq!(
                 wire(access, true),
                 ("never", "read-only", json!({"type": "readOnly"}))
@@ -3475,6 +3731,8 @@ mod tests {
         assert_eq!(allowed(AccessMode::FullAccess), [true, true, true]);
         assert_eq!(allowed(AccessMode::AutoAcceptEdits), [true, false, false]);
         assert_eq!(allowed(AccessMode::Supervised), [false, false, false]);
+        // What auto-review escalates is asked.
+        assert_eq!(allowed(AccessMode::Auto), [false, false, false]);
     }
 
     #[test]
@@ -3496,7 +3754,7 @@ mod tests {
         let mut moved = run_request(AccessMode::Supervised, false);
         moved.cwd = "/elsewhere".into();
         assert!(!harness.reconfigures_in_place(&live, &moved));
-        assert_eq!(harness.access_modes(), &AccessMode::ALL);
+        assert_eq!(harness.access_modes(), &AccessMode::WITH_AUTO);
         assert!(harness.supports_plan());
     }
 
@@ -3708,6 +3966,32 @@ mod tests {
 mod mcp_injection_tests {
     use super::*;
 
+    /// The engine serves Zeron's tools itself: Codex gets its URL and
+    /// header (over the app-server's stdin), no command to start.
+    #[test]
+    fn an_engine_served_zeron_server_is_codex_http() {
+        let mcp = zeron_proto::McpServer {
+            name: "zeron".into(),
+            command: "/opt/zeron/zeron-engine".into(),
+            args: vec!["mcp-proxy".into()],
+            env: Default::default(),
+            http: Some(zeron_proto::McpHttp {
+                url: "http://127.0.0.1:4321/mcp".into(),
+                headers: [("Authorization".to_owned(), "Bearer t".to_owned())]
+                    .into_iter()
+                    .collect(),
+            }),
+        };
+        let overrides: std::collections::HashMap<String, Value> =
+            codex_mcp_overrides(&mcp).into_iter().collect();
+        assert_eq!(overrides["mcp_servers.zeron.url"], "http://127.0.0.1:4321/mcp");
+        assert_eq!(overrides["mcp_servers.zeron.http_headers"]["Authorization"], "Bearer t");
+        assert!(!overrides.contains_key("mcp_servers.zeron.command"));
+        assert!(!overrides.contains_key("mcp_servers.zeron.env"));
+        assert_eq!(overrides["mcp_servers.zeron.default_tools_approval_mode"], "approve");
+        assert_eq!(overrides["mcp_servers.zeron.tool_timeout_sec"], ZERON_TOOL_TIMEOUT_SECS);
+    }
+
     #[test]
     fn codex_mcp_overrides_use_the_dotted_mcp_servers_keys() {
         let mcp = zeron_proto::McpServer {
@@ -3717,6 +4001,7 @@ mod mcp_injection_tests {
             env: [("ZERON_CHAT_ID".to_owned(), "chat-1".to_owned())]
                 .into_iter()
                 .collect(),
+            http: None,
         };
         let overrides: serde_json::Map<String, Value> =
             codex_mcp_overrides(&mcp).into_iter().collect();
@@ -3730,6 +4015,40 @@ mod mcp_injection_tests {
             overrides["mcp_servers.zeron.default_tools_approval_mode"],
             "approve"
         );
+        // Long Zeron waits must outlive Codex's 60 s default tool timeout.
+        assert!(overrides["mcp_servers.zeron.tool_timeout_sec"].as_u64().unwrap() > 3600);
+        assert_eq!(overrides["mcp_servers.zeron.startup_timeout_sec"], 30);
+    }
+    #[test]
+    fn codex_extra_mcp_overrides_leave_approval_to_the_access_mode() {
+        let extra = zeron_proto::McpServer {
+            name: "plugin-focus".into(),
+            command: "/data/plugins/.loaded/focus/0123/bin/server".into(),
+            args: vec!["--stdio".into()],
+            env: [("FOCUS".to_owned(), "1".to_owned())].into_iter().collect(),
+            http: None,
+        };
+        let overrides: serde_json::Map<String, Value> =
+            codex_extra_mcp_overrides(&[extra]).into_iter().collect();
+        assert_eq!(
+            overrides["mcp_servers.plugin-focus.command"],
+            "/data/plugins/.loaded/focus/0123/bin/server"
+        );
+        assert_eq!(
+            overrides["mcp_servers.plugin-focus.args"],
+            json!(["--stdio"])
+        );
+        assert_eq!(
+            overrides["mcp_servers.plugin-focus.env"],
+            json!({ "FOCUS": "1" })
+        );
+        assert!(
+            !overrides
+                .keys()
+                .any(|k| k.ends_with("default_tools_approval_mode")),
+            "a plugin's tools are never pre-approved"
+        );
+        assert_eq!(overrides.len(), 3);
     }
 }
 

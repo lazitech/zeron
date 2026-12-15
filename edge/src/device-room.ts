@@ -6,8 +6,11 @@
  * a WebRTC fast path could slot in under the same frames).
  *
  * Frame encoding (binary): uleb128 header-length ‖ UTF-8 JSON header ‖ payload.
- * Header: { s: streamId, k: kind, to?: connId, from?: connId }.
- * - client → DO: DO stamps `from = connId` and forwards to the host socket.
+ * Header: { s: streamId, k: kind, to?: connId, from?: connId, fromDevice?: id }.
+ * - client → DO: DO stamps `from = connId` and forwards to the host socket,
+ *   with `fromDevice` when the Worker verified the client's device at dial
+ *   time (device-link.ts). The DO builds that header itself: nothing a client
+ *   puts in its own header reaches the host.
  * - host → DO: must carry `to = connId`; DO strips routing keys and delivers.
  *
  * Also holds small "sidecar" JSON slots the host publishes (repos/branches
@@ -17,7 +20,8 @@
 import { ensureNudges, enqueueNudge, pendingNudges, acknowledgeNudge, NUDGE_PAGE } from "./device-nudges";
 import { BytesReader, BytesWriter } from "loro-protocol";
 import { createBlobStore, getJsonBlob, putJsonBlob, type BlobStore } from "./blobs";
-import { AUTH_USER_HEADER, type Env } from "./env";
+import { AUTH_USER_HEADER, CALLER_DEVICE_HEADER, type Env } from "./env";
+import { RUNNER_DROP_PATH, admittedRunner, applyDrop, parseDrop, revoked, runnerDroppedKey, type RunnerDrop } from "./runner-revocation";
 
 export interface DeviceFrameHeader {
   /** Stream id, unique per (connId, logical stream). */
@@ -28,6 +32,9 @@ export interface DeviceFrameHeader {
   to?: string;
   /** Routing: client→host origin (stamped by the relay). */
   from?: string;
+  /** The client's verified device (stamped by the relay, never relayed from
+   * a client's frame). Absent when the dial didn't prove one. */
+  fromDevice?: string;
 }
 
 export const encodeDeviceFrame = (header: DeviceFrameHeader, payload: Uint8Array): Uint8Array => {
@@ -50,6 +57,11 @@ interface SocketState {
   userId: string;
   role: "host" | "client";
   connId: string;
+  /** Clients: the device the Worker verified at dial time, if any. */
+  callerDevice?: string;
+  /** A Cloud runner's client its session's reach admitted, revocably
+   * (runner-revocation.ts). */
+  runner?: RunnerDrop;
   /** Accept time — the liveness floor until the socket's first auto-pong. */
   joinedAt?: number;
   nudgeAck?: boolean;
@@ -158,6 +170,11 @@ export class DeviceRoom implements DurableObject {
       } else {
         if (!owner || owner !== userId) return new Response("forbidden", { status: 403 });
       }
+      // Admitted before its session was isolated, arriving after: refused.
+      const runner = role === "client" ? admittedRunner(request) : undefined;
+      if (runner && revoked(runner, this.getMeta(runnerDroppedKey(runner.device)))) {
+        return new Response("forbidden", { status: 403 });
+      }
       const connId = url.searchParams.get("connId") ?? crypto.randomUUID();
       const pair = new WebSocketPair();
       if (role === "host") {
@@ -174,10 +191,37 @@ export class DeviceRoom implements DurableObject {
       } else {
         this.ctx.acceptWebSocket(pair[1], [clientTag(connId)]);
       }
-      const state: SocketState = { userId, role, connId, joinedAt: Date.now(), nudgeAck: url.searchParams.get("nudgeAck") === "1", nudgeInflight: [] };
+      const callerDevice = role === "client" ? request.headers.get(CALLER_DEVICE_HEADER) ?? undefined : undefined;
+      const state: SocketState = {
+        userId,
+        role,
+        connId,
+        ...(callerDevice ? { callerDevice } : {}),
+        ...(runner ? { runner } : {}),
+        joinedAt: Date.now(),
+        nudgeAck: url.searchParams.get("nudgeAck") === "1",
+        nudgeInflight: []
+      };
       pair[1].serializeAttachment(state);
       if (role === "host") this.replayNudges(pair[1]);
-      return new Response(null, { status: 101, webSocket: pair[0] });
+      // Tells the dialer its device was stamped (device-link.ts).
+      const headers = callerDevice ? { [CALLER_DEVICE_HEADER]: callerDevice } : undefined;
+      return new Response(null, { status: 101, webSocket: pair[0], headers });
+    }
+
+    // A Cloud runner isolated: close its clients its reach admitted
+    // (internal: the registry sends it; the Worker never routes here).
+    if (url.pathname === RUNNER_DROP_PATH && request.method === "POST") {
+      if (owner && owner !== userId) return new Response("forbidden", { status: 403 });
+      const drop = parseDrop(await request.json().catch(() => null));
+      if (!drop) return json({ error: "bad_request" }, 400);
+      const closed = applyDrop(
+        drop,
+        { get: (key) => this.getMeta(key), set: (key, value) => this.setMeta(key, value) },
+        this.ctx.getWebSockets(),
+        (socket) => (socket.deserializeAttachment() as SocketState | null)?.runner
+      );
+      return json({ closed });
     }
 
     // Sidecar slots (host-published JSON, e.g. repos snapshot §8.1).
@@ -280,7 +324,11 @@ export class DeviceRoom implements DurableObject {
         this.deliver(ws, { s: frame.header.s, k: RELAY_KIND }, encodeRelayError("host_offline"));
         return;
       }
-      this.deliver(host, { s: frame.header.s, k: frame.header.k, from: state.connId }, frame.payload);
+      this.deliver(
+        host,
+        { s: frame.header.s, k: frame.header.k, from: state.connId, ...(state.callerDevice ? { fromDevice: state.callerDevice } : {}) },
+        frame.payload
+      );
       return;
     }
     if (frame.header.k === NUDGE_ACK_KIND && state.nudgeAck) {

@@ -1,5 +1,8 @@
 //! Native Pi JSONL RPC driver. See PROTOCOL.md for the legacy ACK barrier.
 mod catalog;
+/// A provider's name as people say it (`openai-codex` → Codex), for every
+/// agent that reaches models through several providers.
+pub(crate) use catalog::provider_name;
 mod mcp;
 mod normalize;
 mod rpc;
@@ -119,6 +122,7 @@ impl PiHarness {
             &["--no-session".into()],
             None,
             None,
+            &[],
             &Default::default(),
         )?;
         let (mut tx, rx) = tokio::sync::oneshot::channel();
@@ -143,6 +147,7 @@ impl PiHarness {
         args: &[String],
         mcp: Option<&zeron_proto::McpServer>,
         context_directory: Option<&Path>,
+        extra_mcp: &[zeron_proto::McpServer],
         run_env: &std::collections::BTreeMap<String, String>,
     ) -> Result<Process, HarnessError> {
         let exe = self.resolve_executable()?;
@@ -173,10 +178,8 @@ impl PiHarness {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        let scratch = mcp
-            .map(|config| self::mcp::configure(&mut cmd, config))
-            .transpose()?;
-        let child = cmd.spawn().map_err(|e| {
+        let scratch = self::mcp::configure_all(&mut cmd, mcp, extra_mcp)?;
+        let child = crate::process::spawn_agent(&mut cmd).map_err(|e| {
             crate::executable::spawn_error(e, Some(cwd), || crate::executable::binary_hint(&exe))
         })?;
         let mut child = Child::new(child);
@@ -365,8 +368,10 @@ impl Harness for PiHarness {
     }
     fn fallback_models(&self) -> Vec<Model> {
         vec![Model {
+            default: false,
             id: "default".into(),
             label: "Pi default".into(),
+            provider: None,
             description: Some("Model configured in Pi".into()),
             reasoning_levels: vec![],
             options: vec![],
@@ -413,6 +418,7 @@ impl Harness for PiHarness {
             context_bridge
                 .as_ref()
                 .map(|bridge| bridge.directory.as_path()),
+            &request.extra_mcp,
             &request.env,
         )?;
         let (tx, rx) = mpsc::channel(256);

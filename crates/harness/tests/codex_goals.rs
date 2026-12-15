@@ -35,6 +35,7 @@ fn request(prompt: &str, scenario: &str) -> RunRequest {
         worktree: None,
         resume: None,
         env: Default::default(),
+        extra_mcp: Vec::new(),
     };
     req.model_options
         .insert("serviceTier".into(), "priority".into());

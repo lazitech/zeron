@@ -46,6 +46,10 @@ pub struct HarnessDescriptor {
     /// Whether this harness honors plan mode.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supports_plan: bool,
+    /// An agent added from the ACP registry: its one-ink SVG icon, for the
+    /// pickers (built-in agents have marks of their own).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }
 
 impl HarnessDescriptor {
@@ -91,6 +95,7 @@ fn describe(harness: &dyn Harness) -> HarnessDescriptor {
         enabled: None,
         access_modes: harness.access_modes().to_vec(),
         supports_plan: harness.supports_plan(),
+        icon: None,
     }
 }
 
@@ -144,24 +149,30 @@ type InstalledProbe = Box<dyn Fn() -> bool + Send + Sync>;
 /// download and install the real agent when merely probed.
 pub const CLOUD_HARNESS_IDS: &[HarnessId] = &[HarnessId::Codex, HarnessId::ClaudeCode];
 
+/// How long a run waits for an expected [`RunEnvironment`]: far longer than the
+/// engine's assembly, on any disk.
+const RUN_ENVIRONMENT_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Host-side environment for agent spawns (the Cloud device's credential
 /// broker). Called right before a request reaches the harness; whatever it
 /// puts in [`zeron_proto::RunRequest::env`] is never persisted.
 #[async_trait::async_trait]
 pub trait RunEnvironment: Send + Sync {
     /// `Err` = the run can't start: no credential for `harness` (the
-    /// message says where to sign in).
+    /// message says where to sign in). `chat_id` is the chat the run
+    /// belongs to (`None` for runs of no chat, such as title generation).
     async fn prepare(
         &self,
         harness: HarnessId,
+        chat_id: Option<&str>,
         request: &mut zeron_proto::RunRequest,
     ) -> Result<(), String>;
 
-    /// Which credential a run of `harness` would use now (an opaque
-    /// fingerprint), `None` when unknown. A parked session started with a
-    /// different one is replaced before its next turn, so switching the
-    /// account applies from the next turn.
-    async fn credential(&self, _harness: HarnessId) -> Option<String> {
+    /// Which credential a run of `harness` for `chat_id` would use now (an
+    /// opaque fingerprint), `None` when unknown. A parked session started
+    /// with a different one is replaced before its next turn, so switching
+    /// the account applies from the next turn.
+    async fn credential(&self, _harness: HarnessId, _chat_id: Option<&str>) -> Option<String> {
         None
     }
 
@@ -205,6 +216,8 @@ pub struct HarnessRegistry {
     update_generation: tokio::sync::watch::Sender<u64>,
     /// Spawn-time environment provider (Cloud runner only).
     run_environment: Mutex<Option<Arc<dyn RunEnvironment>>>,
+    /// False from [`Self::expect_run_environment`] until it's installed.
+    run_environment_ready: tokio::sync::watch::Sender<bool>,
     /// Spawn-time environment of the agent accounts zeron keeps itself
     /// (Muse's per-account roots); after the Cloud broker, never over it.
     account_environment: Mutex<Option<Arc<dyn RunEnvironment>>>,
@@ -293,6 +306,7 @@ impl HarnessRegistry {
             pending_updates: Mutex::new(std::collections::HashSet::new()),
             update_generation,
             run_environment: Mutex::new(None),
+            run_environment_ready: tokio::sync::watch::channel(true).0,
             account_environment: Mutex::new(None),
             commit_credit: std::sync::OnceLock::new(),
         }
@@ -305,6 +319,15 @@ impl HarnessRegistry {
             .run_environment
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(environment);
+        self.run_environment_ready.send_replace(true);
+    }
+
+    /// One is on its way: runs wait for it rather than start without it. On a
+    /// Cloud machine, boot recovery dispatches a killed turn while the engine
+    /// is still assembling, ahead of the credential broker. Started then, the
+    /// agent has no login and none of its earlier conversations, and it fails.
+    pub fn expect_run_environment(&self) {
+        self.run_environment_ready.send_replace(false);
     }
 
     /// Install the agent accounts' environment provider (every device).
@@ -335,10 +358,18 @@ impl HarnessRegistry {
     pub async fn prepare_run(
         &self,
         harness: HarnessId,
+        chat_id: Option<&str>,
         request: &mut zeron_proto::RunRequest,
     ) -> Result<(), String> {
+        let mut ready = self.run_environment_ready.subscribe();
+        if tokio::time::timeout(RUN_ENVIRONMENT_WAIT, ready.wait_for(|ready| *ready))
+            .await
+            .is_err()
+        {
+            return Err("This machine's agent logins aren't ready yet. Send again in a moment.".into());
+        }
         for environment in self.environments() {
-            environment.prepare(harness, request).await?;
+            environment.prepare(harness, chat_id, request).await?;
         }
         if let Some(credit) = self.commit_credit.get() {
             credit.apply(&mut request.env);
@@ -347,9 +378,13 @@ impl HarnessRegistry {
     }
 
     /// [`RunEnvironment::credential`] (`None` without a provider).
-    pub async fn run_credential(&self, harness: HarnessId) -> Option<String> {
+    pub async fn run_credential(
+        &self,
+        harness: HarnessId,
+        chat_id: Option<&str>,
+    ) -> Option<String> {
         for environment in self.environments() {
-            if let Some(credential) = environment.credential(harness).await {
+            if let Some(credential) = environment.credential(harness, chat_id).await {
                 return Some(credential);
             }
         }
@@ -417,6 +452,11 @@ impl HarnessRegistry {
     /// post-install verification.
     pub async fn update_lease(&self, id: HarnessId) -> tokio::sync::OwnedRwLockWriteGuard<()> {
         self.gate(id).write_owned().await
+    }
+
+    /// The exclusive lease, if nothing is using this CLI right now.
+    pub fn try_update_lease(&self, id: HarnessId) -> Option<tokio::sync::OwnedRwLockWriteGuard<()>> {
+        self.gate(id).try_write_owned().ok()
     }
 
     /// Mark an accepted update before queueing its writer. Existing persistent
@@ -680,6 +720,61 @@ impl HarnessRegistry {
         }
     }
 
+    /// Registers an agent added from the ACP registry (or replaces its slot,
+    /// once updated): the generic ACP harness, launched from its record.
+    pub fn register_registry_agent(&self, record: &zeron_harness::acp_registry::Record) {
+        let Some(agent) = zeron_proto::RegistryAgent::new(&record.id) else {
+            return;
+        };
+        let name = record.name.clone();
+        let harness = zeron_harness::AcpHarness::registry(agent, &name);
+        let descriptor = HarnessDescriptor {
+            icon: record.icon_svg.clone(),
+            ..describe(&harness)
+        };
+        let id = descriptor.id;
+        let slot = Slot::Lazy {
+            descriptor,
+            installed: Box::new(move || zeron_harness::acp_registry::installed(agent)),
+            factory: Box::new(move || {
+                Ok(Arc::new(zeron_harness::AcpHarness::registry(agent, &name)) as Arc<dyn Harness>)
+            }),
+        };
+        if self.slots().insert(id, slot).is_none() {
+            self.order().push(id);
+        }
+    }
+
+    /// Forgets a registry agent removed from this device.
+    pub fn unregister(&self, id: HarnessId) {
+        if id.registry().is_none() {
+            return;
+        }
+        self.slots().remove(&id);
+        self.order().retain(|h| *h != id);
+        let changed = {
+            let mut prefs = self.prefs();
+            let before = prefs.disabled.len() + prefs.native_subagents_off.len();
+            prefs.disabled.retain(|h| *h != id);
+            prefs.native_subagents_off.retain(|h| *h != id);
+            before != prefs.disabled.len() + prefs.native_subagents_off.len()
+        };
+        if changed {
+            self.persist_prefs();
+        }
+    }
+
+    /// The catalog for a client: registry agents only for one that asked
+    /// for them (`includeRegistry`) — an older client reads harness ids
+    /// strictly and would refuse the whole list over one it doesn't know.
+    pub fn descriptors_for(&self, include_registry: bool) -> Vec<HarnessDescriptor> {
+        let mut list = self.descriptors();
+        if !include_registry {
+            list.retain(|d| d.id.registry().is_none());
+        }
+        list
+    }
+
     pub fn resolve(&self, id: HarnessId) -> Result<Arc<dyn Harness>, HarnessError> {
         let mut slots = self.slots();
         match slots.get(&id) {
@@ -714,6 +809,14 @@ impl HarnessRegistry {
                 };
                 descriptor.enabled = Some(enabled.contains(id));
                 descriptor.can_install = zeron_harness::install::can_install(*id);
+                // An agent from the ACP registry keeps its icon in its record:
+                // a slot resolved since (its first run, a model listing) is
+                // described by its harness, which carries none.
+                if descriptor.icon.is_none()
+                    && let Some(agent) = id.registry()
+                {
+                    descriptor.icon = zeron_harness::acp_registry::record(agent).and_then(|r| r.icon_svg);
+                }
                 Some(descriptor)
             })
             .collect()
@@ -763,6 +866,9 @@ fn full_registry() -> HarnessRegistry {
                 is_error: false,
                 output: None,
                 diff: None,
+                preview_paths: Vec::new(),
+                image_payloads: Vec::new(),
+                exit_code: None,
             },
             AgentEvent::ToolCall {
                 id: "mock-tool-2".into(),
@@ -776,6 +882,9 @@ fn full_registry() -> HarnessRegistry {
                 is_error: false,
                 output: None,
                 diff: None,
+                preview_paths: Vec::new(),
+                image_payloads: Vec::new(),
+                exit_code: None,
             },
             AgentEvent::TextDelta {
                 text: "The `SegmentWriter` appends into `LoroText` so the oplog stays RLE-merged:\n\n```rust\nfolded = fold_event_into_parts(&folded, &event);\nwriter.sync(&folded)?; // 120ms coalesced commits\n```\n\nSynced to every device through the session room. *Mock harness reporting in.*".into(),
@@ -790,6 +899,7 @@ fn full_registry() -> HarnessRegistry {
     }));
     registry.register_lazy(
         HarnessDescriptor {
+            icon: None,
             id: HarnessId::ClaudeCode,
             name: "Claude Code".into(),
             supports_steering: true,
@@ -806,7 +916,7 @@ fn full_registry() -> HarnessRegistry {
             installed: true,
             can_install: false,
             enabled: None,
-            access_modes: AccessMode::ALL.to_vec(),
+            access_modes: AccessMode::WITH_AUTO.to_vec(),
             supports_plan: true,
         },
         Box::new(|| zeron_harness::ClaudeHarness::new().installed()),
@@ -820,6 +930,7 @@ fn full_registry() -> HarnessRegistry {
     // run/model call actually resolves the slot.
     registry.register_lazy(
         HarnessDescriptor {
+            icon: None,
             id: HarnessId::Codex,
             name: "Codex".into(),
             supports_steering: true,
@@ -836,7 +947,7 @@ fn full_registry() -> HarnessRegistry {
             installed: true,
             can_install: false,
             enabled: None,
-            access_modes: AccessMode::ALL.to_vec(),
+            access_modes: AccessMode::WITH_AUTO.to_vec(),
             supports_plan: true,
         },
         Box::new(|| zeron_harness::CodexHarness::new().installed()),
@@ -847,6 +958,7 @@ fn full_registry() -> HarnessRegistry {
     // CursorHarness exactly. Native step-boundary steering; no effort ladder.
     registry.register_lazy(
         HarnessDescriptor {
+            icon: None,
             id: HarnessId::Cursor,
             name: "Cursor".into(),
             supports_steering: true,
@@ -867,6 +979,7 @@ fn full_registry() -> HarnessRegistry {
     // advertised model ids instead of a `thought_level` option.
     registry.register_lazy(
         HarnessDescriptor {
+            icon: None,
             id: HarnessId::Devin,
             name: "Devin".into(),
             supports_steering: true,
@@ -887,6 +1000,7 @@ fn full_registry() -> HarnessRegistry {
     // session via the `thought_level` config option.
     registry.register_lazy(
         HarnessDescriptor {
+            icon: None,
             id: HarnessId::Grok,
             name: "Grok".into(),
             supports_steering: true,
@@ -911,6 +1025,7 @@ fn full_registry() -> HarnessRegistry {
     // config over ACP today (hybrid reasoning is model-internal).
     registry.register_lazy(
         HarnessDescriptor {
+            icon: None,
             id: HarnessId::Hermes,
             name: "Hermes".into(),
             supports_steering: true,
@@ -927,6 +1042,7 @@ fn full_registry() -> HarnessRegistry {
     );
     registry.register_lazy(
         HarnessDescriptor {
+            icon: None,
             id: HarnessId::Fx,
             name: "fx".into(),
             supports_steering: true,
@@ -944,6 +1060,7 @@ fn full_registry() -> HarnessRegistry {
     // Native Pi RPC. Thinking levels are discovered per model.
     registry.register_lazy(
         HarnessDescriptor {
+            icon: None,
             id: HarnessId::Pi,
             name: "Pi".into(),
             supports_steering: true,
@@ -965,6 +1082,7 @@ fn full_registry() -> HarnessRegistry {
     // run sends the first advertised variant id for the picked level).
     registry.register_lazy(
         HarnessDescriptor {
+            icon: None,
             id: HarnessId::Opencode,
             name: "OpenCode".into(),
             supports_steering: true,
@@ -991,6 +1109,7 @@ fn full_registry() -> HarnessRegistry {
     // the ladder lives on each model rather than the harness.
     registry.register_lazy(
         HarnessDescriptor {
+            icon: None,
             id: HarnessId::Antigravity,
             name: "Antigravity".into(),
             supports_steering: true,
@@ -1009,6 +1128,7 @@ fn full_registry() -> HarnessRegistry {
     // pattern: the static descriptor mirrors MuseHarness exactly.
     registry.register_lazy(
         HarnessDescriptor {
+            icon: None,
             id: HarnessId::Muse,
             name: "Muse Code".into(),
             supports_steering: true,
@@ -1033,6 +1153,7 @@ mod tests {
     #[test]
     fn mid_turn_steering_requires_support_and_a_step_boundary() {
         let mut descriptor = HarnessDescriptor {
+            icon: None,
             id: HarnessId::Mock,
             name: "Mock".into(),
             supports_steering: true,
@@ -1062,6 +1183,7 @@ mod tests {
         let counted = calls.clone();
         registry.register_lazy(
             HarnessDescriptor {
+                icon: None,
                 id: HarnessId::Mock,
                 name: "Lazy Mock".into(),
                 supports_steering: true,
@@ -1230,6 +1352,7 @@ mod tests {
     fn test_slot(registry: &HarnessRegistry, id: HarnessId, installed: bool) {
         registry.register_lazy(
             HarnessDescriptor {
+                icon: None,
                 id,
                 name: format!("{id:?}"),
                 supports_steering: true,
@@ -1315,6 +1438,7 @@ mod tests {
         let probe = Arc::clone(&found);
         registry.register_lazy(
             HarnessDescriptor {
+                icon: None,
                 id: HarnessId::Grok,
                 name: "Grok".into(),
                 supports_steering: true,
@@ -1859,6 +1983,7 @@ mod gate_tests {
             async fn prepare(
                 &self,
                 harness: HarnessId,
+                _chat_id: Option<&str>,
                 request: &mut zeron_proto::RunRequest,
             ) -> Result<(), String> {
                 request.env.insert("HARNESS".into(), format!("{harness:?}"));
@@ -1871,13 +1996,13 @@ mod gate_tests {
         .unwrap();
         let registry = HarnessRegistry::new();
         registry
-            .prepare_run(HarnessId::Codex, &mut request)
+            .prepare_run(HarnessId::Codex, None, &mut request)
             .await
             .unwrap();
         assert!(request.env.is_empty());
         registry.set_run_environment(Arc::new(Fill));
         registry
-            .prepare_run(HarnessId::Codex, &mut request)
+            .prepare_run(HarnessId::Codex, None, &mut request)
             .await
             .unwrap();
         assert_eq!(
@@ -1899,7 +2024,7 @@ mod gate_tests {
         credit.set(true).unwrap();
         registry.set_commit_credit(credit.clone());
         registry
-            .prepare_run(HarnessId::ClaudeCode, &mut request)
+            .prepare_run(HarnessId::ClaudeCode, None, &mut request)
             .await
             .unwrap();
         let hooks = data.path().join("git-hooks");
@@ -1917,7 +2042,7 @@ mod gate_tests {
         credit.set(false).unwrap();
         request.env.clear();
         registry
-            .prepare_run(HarnessId::ClaudeCode, &mut request)
+            .prepare_run(HarnessId::ClaudeCode, None, &mut request)
             .await
             .unwrap();
         assert!(request.env.is_empty());

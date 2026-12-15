@@ -1,3 +1,4 @@
+import { handleAttachmentBlob } from "../../src/attachment-blobs";
 import { chatRoute } from "../../src/chat-route";
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { authenticate } from "../../src/auth";
@@ -11,13 +12,18 @@ import {
   handleRunnerPublicRoute
 } from "../../src/cloud/routes";
 import type { Env } from "../../src/env";
+import { dialDeviceRoom } from "../../src/device-link";
 import { deviceParam, forward } from "../../src/forward";
 import { runnerChatGate, runnerDeviceGate } from "../../src/runner-access";
+import type { RunnerDrop } from "../../src/runner-revocation";
 import { previewRoute } from "../../src/preview-route";
 import { releaseRoute } from "../../src/releases";
+import { modelListRoute } from "../../src/model-list";
 import { runnerRefusal } from "../../src/runner-policy";
 import { handleVaultRoute } from "../../src/vault-routes";
 import { handleUserDirectoryRoute } from "../../src/user-directory";
+import { handleOnboardingRoute } from "../../src/onboarding-routes";
+import { handlePluginKeyRoute } from "../../src/plugin-keys";
 export { DeviceRoom } from "../../src/device-room";
 export { ChatRoom } from "../../src/chat-room";
 export { PreviewRoom } from "../../src/preview-room";
@@ -86,6 +92,14 @@ export class VaultStub extends WorkerEntrypoint {
       { fullName: "acme/app", cloneUrl: "https://github.com/acme/app.git", defaultBranch: "main", private: true, pushedAt: 2 }
     ]);
   }
+  githubListing(caller: Caller, query?: string) {
+    return this.answer("githubListing", [caller, query], {
+      repos: [
+        { fullName: "acme/app", cloneUrl: "https://github.com/acme/app.git", defaultBranch: "main", private: true, pushedAt: 2, installationId: 7, account: "ada", accounts: ["ada"] }
+      ],
+      installations: [{ id: 7, target: "acme", targetType: "Organization", reachedBy: ["ada"] }]
+    });
+  }
   githubBranches(caller: Caller, repo: string) {
     return this.answer("githubBranches", [caller, repo], ["main", "dev"]);
   }
@@ -106,15 +120,17 @@ const json = (value: unknown, status = 200) =>
 /**
  * The production routing seam, in src/index.ts's order, minus the routes
  * that need loro's WASM (which cannot load in this tier): releases, admin + runner
- * pre-bearer routes, bearer gate, runner policy, /cloud, /vault, preview,
+ * pre-bearer routes, the hosted model list, bearer gate, runner policy, /cloud, /vault, preview,
  * /device (with Cloud auto-wake), /registry, /chat2 and /blob (with the
- * runner chat gate) — all through the production `forward`.
+ * runner gates) — all through the production `forward`.
  */
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const release = await releaseRoute(request, env, url);
     if (release) return release;
+    const modelList = await modelListRoute(request, env, url);
+    if (modelList) return modelList;
     const admin = await handleAdminRoute(request, env, url);
     if (admin) return admin;
     const billing = await handleBillingPublicRoute(request, env, url);
@@ -131,6 +147,10 @@ export default {
     if (refused) return json({ error: "forbidden", message: refused }, 403);
     const username = await handleUsernameRoute(request, env, auth, url);
     if (username) return username;
+    const onboarding = await handleOnboardingRoute(request, env, auth, url);
+    if (onboarding) return onboarding;
+    const pluginKeys = await handlePluginKeyRoute(request, env, auth, url);
+    if (pluginKeys) return pluginKeys;
     const cloud = await handleCloudRoute(request, env, auth, url);
     if (cloud) return cloud;
     const vault = await handleVaultRoute(request, env, auth, url);
@@ -142,16 +162,17 @@ export default {
     if (parts[0] === "device" && parts[1] && id.test(parts[1])) {
       const deviceId = parts[1];
       const room = `d2/${deviceId}`;
+      let runnerEpoch: number | undefined;
       if (parts[2] === "ws" || parts[2] === "nudge") {
-        const refusedDevice = await runnerDeviceGate(env, auth, deviceId);
-        if (refusedDevice) return refusedDevice;
+        const admission = await runnerDeviceGate(env, auth, deviceId);
+        if (admission.refused) return admission.refused;
+        runnerEpoch = admission.epoch;
       }
       if (parts[2] === "ws") {
-        const role = url.searchParams.get("role") === "host" ? "host" : "client";
-        return forward(env.DEVICE_ROOMS, room, request, auth, "/ws", `?role=${role}&connId=${crypto.randomUUID()}`);
+        return dialDeviceRoom(env, auth, request, url, deviceId, runnerEpoch);
       }
       if (parts[2] === "nudge" && request.method === "POST") {
-        autoWakeCloudDevice(env, ctx, auth, deviceId);
+        autoWakeCloudDevice(env, ctx, auth, deviceId, env.CLOUD_EDGE_URL ?? url.origin);
         return forward(env.DEVICE_ROOMS, room, request, auth, "/nudge", "");
       }
       if (parts[2] === "status") return forward(env.DEVICE_ROOMS, room, request, auth, "/status", "");
@@ -164,15 +185,20 @@ export default {
         return forward(env.REGISTRY_ROOMS, room, request, auth, `/${parts[2]}`, url.search);
       }
     }
+    let chatRunner: RunnerDrop | undefined;
     if (parts[0] === "chat2" && parts[1] && id.test(parts[1])) {
-      const notHost = await runnerChatGate(env, auth, parts[1]);
-      if (notHost) return notHost;
+      const admission = await runnerChatGate(env, auth, parts[1]);
+      if (admission.refused) return admission.refused;
+      if (admission.epoch !== undefined && auth.deviceId) chatRunner = { device: auth.deviceId, epoch: admission.epoch };
     }
-    const chat = chatRoute(request, env, auth.userId);
+    const chat = chatRoute(request, env, auth.userId, undefined, chatRunner);
     if (chat) return chat;
-    if (parts[0] === "blob" && parts[1] && parts[2]) {
-      const notHost = await runnerChatGate(env, auth, parts[1]);
-      if (notHost) return notHost;
+    if (parts[0] === "blob" && parts.length === 4 && parts[2] === "attachments" && id.test(parts[1]) && id.test(parts[3])) {
+      return handleAttachmentBlob(request, env, auth, parts[1], parts[3]);
+    }
+    if (parts[0] === "blob" && parts[1] && parts[2] && parts.length === 3) {
+      const admission = await runnerChatGate(env, auth, parts[1]);
+      if (admission.refused) return admission.refused;
       const key = `blob/${auth.userId}/${parts[1]}/${parts[2]}`;
       if (request.method === "PUT") {
         await env.BLOBS.put(key, await request.arrayBuffer());

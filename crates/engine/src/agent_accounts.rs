@@ -11,13 +11,20 @@
 //! |----------|--------|--------|--------------------------------|-------|
 //! | Grok     | yes    | yes    | `grok login --device-auth`     | yes   |
 //! | Devin    | yes    | yes    | ACP `authenticate` (loopback)  | yes   |
-//! | OpenCode | yes    | yes    | ChatGPT loopback, Copilot code | yes   |
-//! | Pi       | yes    | yes    | ChatGPT loopback               | yes   |
+//! | OpenCode | yes    | yes²   | ChatGPT loopback, Copilot code | yes   |
+//! | Pi       | yes    | yes²   | ChatGPT loopback, Copilot code | yes   |
 //! | Hermes   | yes    | no¹    | `hermes auth add` (device code) | yes  |
 //!
 //! ¹ Hermes keeps every account in its own credential pool and rotates
 //! through it itself; zeron lists the pool and adds to it through Hermes'
 //! own CLI, but never rewrites it.
+//!
+//! ² Per model provider: these agents keep one login per provider in one
+//! store, and a run reads the entry of its model's provider. Each row
+//! carries its provider (`AgentAccount::provider`); rows sharing one form a
+//! group with at most one in use, and switching (or a new sign-in) rewrites
+//! that provider's entry alone — a ChatGPT switch never touches the Claude
+//! or Copilot login beside it.
 //!
 //! The original four providers each store exactly one live login:
 //!
@@ -88,7 +95,8 @@ use sha2::{Digest, Sha256};
 
 use zeron_proto::{
     AgentAccount, AgentAccountWarning, AgentAccountsSnapshot, AgentAuthKind, AgentLoginMode,
-    AgentLoginPoll, AgentLoginStart, AgentLoginStatus, AgentUsageWindow, HarnessId,
+    AgentLoginPoll, AgentLoginStart, AgentLoginStatus, AgentUsageWindow, CodexResetCredit,
+    CodexResetCredits, CodexResetOutcome, HarnessId,
 };
 
 use crate::repos::home_dir;
@@ -104,11 +112,15 @@ pub struct RelayedCallback {
     pub location: Option<String>,
 }
 
+mod api_keys;
 mod muse;
+mod pins;
 mod oauth;
+mod registry_login;
 #[cfg(test)]
 mod provider_tests;
 pub use muse::MuseRunEnvironment;
+pub use pins::{ChatPin, PinHook, PinRunEnvironment};
 mod stores;
 mod usage;
 
@@ -130,8 +142,15 @@ const CLAUDE_LOOPBACK_SUCCESS_URL: &str =
 const CLAUDE_LOOPBACK_SCOPES: &str = "org:create_api_key user:profile user:inference \
      user:sessions:claude_code user:mcp_servers user:file_upload user:plugins";
 const CODEX_USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
+const CODEX_RESET_CREDITS_URL: &str =
+    "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits";
+const CODEX_CONSUME_RESET_URL: &str =
+    "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume";
 /// The Cursor dashboard's current-period usage RPC (Connect-style POST).
 const CURSOR_CURRENT_PERIOD_USAGE: &str = "aiserver.v1.DashboardService/GetCurrentPeriodUsage";
+/// The Grok Bot ("sand") quota: its own weekly window, separate from the plan's
+/// monthly buckets.
+const CURSOR_SAND_USAGE: &str = "aiserver.v1.DashboardService/GetSandUsageStatus";
 const CURSOR_DEFAULT_BACKEND: &str = "https://api2.cursor.sh";
 
 /// Claude Code stores these next to `claudeAiOauth` in the same credential
@@ -494,6 +513,8 @@ enum SpawnedCompletion {
 struct TaskLoginState {
     url: Option<String>,
     message: Option<String>,
+    /// A device code it showed, said apart for the app to show plainly.
+    code: Option<String>,
     outcome: Option<Result<(), String>>,
     /// The device a remote login's callback is forwarded for.
     requester: Option<String>,
@@ -521,6 +542,8 @@ struct UsageSnapshot {
     windows: Vec<AgentUsageWindow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     plan_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    codex_reset_credits: Option<CodexResetCredits>,
 }
 
 /// Why a usage probe produced no windows. Drives the backoff and the reason
@@ -702,12 +725,20 @@ struct ProbeEndpoints {
     claude_loopback_token: String,
     claude_profile: String,
     codex_usage: String,
+    codex_reset_credits: String,
+    codex_consume_reset: String,
     /// Grok's billing view (`/v1/billing?format=credits`).
     grok_usage: String,
     /// GitHub's REST root (`/user`, `/copilot_internal/user`).
     github_api: String,
     /// GitHub's OAuth root (`/login/device/code`, `/login/oauth/access_token`).
     github_login: String,
+    /// A Copilot session's API root (`/models`): `None` in production, where
+    /// it's read from the session token itself.
+    copilot_api: Option<String>,
+    /// Where API keys are checked: `None` in production (each provider's
+    /// own host, `api_keys::key_check`), a mock in tests.
+    api_key_check: Option<String>,
     /// OpenAI's OAuth root (`/oauth/authorize`, `/oauth/token`).
     openai_auth: String,
     /// The ChatGPT sign-in's loopback port — FIXED at 1455 by the client
@@ -730,9 +761,13 @@ impl Default for ProbeEndpoints {
             claude_loopback_token: CLAUDE_LOOPBACK_TOKEN_URL.into(),
             claude_profile: CLAUDE_PROFILE_URL.into(),
             codex_usage: CODEX_USAGE_URL.into(),
+            codex_reset_credits: CODEX_RESET_CREDITS_URL.into(),
+            codex_consume_reset: CODEX_CONSUME_RESET_URL.into(),
             grok_usage: usage::GROK_USAGE_URL.into(),
             github_api: "https://api.github.com".into(),
             github_login: "https://github.com".into(),
+            copilot_api: None,
+            api_key_check: None,
             openai_auth: oauth::OPENAI_AUTH.into(),
             openai_port: oauth::OPENAI_LOOPBACK_PORT,
             nous_portal: usage::NOUS_PORTAL.into(),
@@ -778,6 +813,15 @@ struct Inner {
     identities: Mutex<HashMap<String, IdentityLookup>>,
     /// Test seam: fixed CLI binaries per agent instead of PATH resolution.
     cli_overrides: Mutex<HashMap<HarnessId, PathBuf>>,
+    /// The last snapshot a list, switch or removal made, for whoever follows
+    /// them (plugins' usage and account events). Never holds a credential.
+    snapshots: tokio::sync::watch::Sender<Option<AgentAccountsSnapshot>>,
+    /// Chats pinned to an account of their own; mirrored to disk (see
+    /// [`pins`]).
+    pins: Mutex<pins::PinState>,
+    /// Asked for a chat's account at its first run (a plugin's
+    /// `run.preparing`).
+    pin_hook: Mutex<Option<PinHook>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -844,6 +888,7 @@ impl AgentAccounts {
                 }
             }
         }
+        let pins = pins::PinState::load(&config.root_dir().join(pins::PINS_FILE));
         let http = reqwest::Client::builder()
             .timeout(HTTP_TIMEOUT)
             .build()
@@ -869,8 +914,42 @@ impl AgentAccounts {
                 callback_routes,
                 identities: Mutex::new(HashMap::new()),
                 cli_overrides: Mutex::new(HashMap::new()),
+                snapshots: tokio::sync::watch::channel(None).0,
+                pins: Mutex::new(pins),
+                pin_hook: Mutex::new(None),
             }),
         }
+    }
+
+    /// Each snapshot as lists, switches and removals make them (from
+    /// Settings, the composer's usage ring, a plugin): the current one at
+    /// once, then every change.
+    pub fn watch_snapshots(&self) -> tokio::sync::watch::Receiver<Option<AgentAccountsSnapshot>> {
+        self.inner.snapshots.subscribe()
+    }
+
+    fn published(
+        &self,
+        result: Result<AgentAccountsSnapshot, EngineError>,
+    ) -> Result<AgentAccountsSnapshot, EngineError> {
+        // (A live login is saved again at each list: when isn't a change.)
+        fn unstamped(s: &AgentAccountsSnapshot) -> AgentAccountsSnapshot {
+            let mut s = s.clone();
+            for a in &mut s.accounts {
+                a.saved_at = None;
+            }
+            s
+        }
+        if let Ok(snapshot) = &result {
+            self.inner.snapshots.send_if_modified(|last| {
+                let changed = last.as_ref().map(unstamped) != Some(unstamped(snapshot));
+                if changed {
+                    *last = Some(snapshot.clone());
+                }
+                changed
+            });
+        }
+        result
     }
 
     /// Test seam: run `harness`'s sign-in with the CLI at `path` instead of
@@ -906,7 +985,8 @@ impl AgentAccounts {
     /// backoff window or probed in the last [`FORCED_MIN_INTERVAL`].
     pub async fn list(&self, force_usage: bool) -> Result<AgentAccountsSnapshot, EngineError> {
         let _ops = self.inner.ops.lock().await;
-        self.list_locked(force_usage).await
+        let listed = self.list_locked(force_usage).await;
+        self.published(listed)
     }
 
     /// Caller holds [`Inner::ops`].
@@ -973,6 +1053,15 @@ impl AgentAccounts {
         for (harness, detected) in &detected_more {
             live(*harness, detected);
             self.snapshot_detected(*harness, detected)?;
+        }
+        if self.opencode_keeps_its_own_store() {
+            warnings.push(AgentAccountWarning {
+                harness: HarnessId::Opencode,
+                message: "This OpenCode keeps its logins in its own database: switching or adding \
+                          them here doesn't reach it yet — use `opencode auth switch` / \
+                          `opencode auth login`."
+                    .into(),
+            });
         }
         if let Some(message) = stores::opencode_env_warning() {
             warnings.push(AgentAccountWarning {
@@ -1055,6 +1144,8 @@ impl AgentAccounts {
                     usage_windows: snapshot
                         .map(|usage| usage.windows.clone())
                         .unwrap_or_default(),
+                    codex_reset_credits: snapshot
+                        .and_then(|usage| usage.codex_reset_credits.clone()),
                     usage_fetched_at: entry.and_then(|entry| entry.fetched_at),
                     usage_error: entry.and_then(|entry| {
                         usage_error_message(
@@ -1088,6 +1179,7 @@ impl AgentAccounts {
                     plan_label: u.profile.plan.clone(),
                     active: true,
                     usage_windows: Vec::new(),
+                    codex_reset_credits: None,
                     usage_fetched_at: None,
                     usage_error: None,
                     display_name: u.profile.display_name.clone(),
@@ -1118,6 +1210,15 @@ impl AgentAccounts {
     /// would write its own order back over any change — so zeron keeps it
     /// read-only (see [`stores`]).
     pub async fn activate(
+        &self,
+        harness: HarnessId,
+        account_id: &str,
+    ) -> Result<AgentAccountsSnapshot, EngineError> {
+        let activated = self.activate_unpublished(harness, account_id).await;
+        self.published(activated)
+    }
+
+    async fn activate_unpublished(
         &self,
         harness: HarnessId,
         account_id: &str,
@@ -1167,7 +1268,7 @@ impl AgentAccounts {
                 let key = slot.store_key.as_deref().ok_or_else(|| {
                     EngineError::Other("That saved login names no provider.".into())
                 })?;
-                self.write_keyed_entry(harness, key, Some(&slot.credentials))?;
+                self.swap_keyed(harness, key, &slot).await?;
             }
             other => {
                 return Err(EngineError::Other(format!(
@@ -1177,6 +1278,41 @@ impl AgentAccounts {
         }
         *lock(&self.inner.claude_credentials) = None;
         self.list_locked(false).await
+    }
+
+    /// Point OpenCode's / Pi's entry for `key` at `slot`'s login, under the
+    /// agent's own lock (Pi's is the one it refreshes under). The login in
+    /// use is identified first and saved into its slot with the tokens it
+    /// has NOW — the agent may have refreshed it since the last list, and
+    /// Claude's and ChatGPT's refresh tokens are single-use. If it can't be
+    /// identified (its profile call rate limited), or it changes between
+    /// that and the lock, the switch is refused rather than overwrite a
+    /// login no slot holds.
+    async fn swap_keyed(&self, harness: HarnessId, key: &str, slot: &Slot) -> Result<(), EngineError> {
+        let live = match self.detect_keyed_entry(harness, key).await {
+            None => None,
+            Some(Some(detected)) => Some(detected),
+            Some(None) => {
+                return Err(EngineError::Other(
+                    "Couldn't confirm the login in use — try again in a moment.".into(),
+                ));
+            }
+        };
+        if let Some(detected) = &live
+            && detected.account_key != slot.account_key
+        {
+            self.snapshot_detected(harness, detected)?;
+        }
+        let saved = live.as_ref().and_then(|d| d.credentials.clone());
+        self.swap_keyed_entry(harness, key, &slot.credentials, &mut |old| {
+            if old.cloned() == saved {
+                Ok(())
+            } else {
+                Err(EngineError::Other(
+                    "The login in use just changed — try again in a moment.".into(),
+                ))
+            }
+        })
     }
 
     /// Claude Code's own refresh lock (see
@@ -1454,6 +1590,15 @@ impl AgentAccounts {
         harness: HarnessId,
         account_id: &str,
     ) -> Result<AgentAccountsSnapshot, EngineError> {
+        let forgotten = self.forget_unpublished(harness, account_id).await;
+        self.published(forgotten)
+    }
+
+    async fn forget_unpublished(
+        &self,
+        harness: HarnessId,
+        account_id: &str,
+    ) -> Result<AgentAccountsSnapshot, EngineError> {
         // Reject anything that isn't a slot id (16 lowercase hex) BEFORE touching
         // the filesystem: `account_id` is a raw RPC string that becomes a path,
         // so a crafted id (`../../…`) must never reach `remove_file`.
@@ -1533,8 +1678,12 @@ impl AgentAccounts {
 
     /// [`Self::start_login_for`] for one model provider of an agent that
     /// keeps a login per provider (`provider`: OpenCode's `openai` /
-    /// `github-copilot`, Pi's `openai-codex`, Hermes' `openai-codex` /
-    /// `nous`); `None` picks the agent's default.
+    /// `github-copilot`, Pi's `openai-codex` / `github-copilot`, Hermes'
+    /// `openai-codex` / `nous` / `xai-oauth` —
+    /// `zeron_proto::providers::login_options`); `None` picks the agent's
+    /// default. The new login joins its provider's group only: it takes
+    /// over that provider's live login when there is none (or it re-signs
+    /// that one in), and never touches another provider's.
     pub async fn start_login_with(
         &self,
         harness: HarnessId,
@@ -1555,6 +1704,9 @@ impl AgentAccounts {
             HarnessId::Antigravity => self.start_antigravity_login(requester),
             HarnessId::Grok => self.start_grok_login(requester).await?,
             HarnessId::Devin => self.start_devin_login(requester)?,
+            // Every agent from the ACP registry: its own sign-in, `provider`
+            // naming one of the methods it offers.
+            HarnessId::Registry(agent) => self.start_registry_login(agent, provider, requester)?,
             HarnessId::Muse => self.start_muse_login().await?,
             HarnessId::Opencode => match provider.unwrap_or("openai") {
                 "openai" => {
@@ -1569,6 +1721,8 @@ impl AgentAccounts {
                     self.start_openai_login(HarnessId::Pi, "openai-codex")
                         .await?
                 }
+                "github-copilot" => self.start_copilot_login(HarnessId::Pi).await?,
+                "anthropic" => self.start_pi_claude_login().await?,
                 other => return Err(stores::unsupported_login(harness, other)),
             },
             HarnessId::Hermes => {
@@ -1820,7 +1974,7 @@ impl AgentAccounts {
             .stdin(zeron_harness::process::Stdio::null())
             .stdout(zeron_harness::process::Stdio::piped())
             .stderr(zeron_harness::process::Stdio::piped());
-        let child = match command.spawn() {
+        let child = match zeron_harness::process::spawn_agent(&mut command) {
             Ok(child) => child,
             Err(err) => {
                 let _ = std::fs::remove_dir_all(&home);
@@ -1995,7 +2149,7 @@ impl AgentAccounts {
         if let Some(noop_browser) = ensure_noop_browser(&self.inner.config.root_dir()) {
             command.env("BROWSER", noop_browser);
         }
-        let child = command.spawn().map_err(|err| {
+        let child = zeron_harness::process::spawn_agent(&mut command).map_err(|err| {
             EngineError::Other(if err.kind() == std::io::ErrorKind::NotFound {
                 "The `codex` CLI was not found on this device — install it first.".into()
             } else {
@@ -2092,8 +2246,8 @@ impl AgentAccounts {
         let handle = tokio::spawn(async move {
             let progress_state = task_state.clone();
             let mut outcome = zeron_harness::AcpHarness::antigravity()
-                .sign_in(browser, move |progress| match progress {
-                    zeron_harness::acp::SignInProgress::OpenBrowser(url) => {
+                .sign_in(browser, move |progress| {
+                    if let zeron_harness::acp::SignInProgress::OpenBrowser(url) = progress {
                         lock(&progress_state).url = Some(url);
                     }
                 })
@@ -2387,6 +2541,7 @@ impl AgentAccounts {
                 }
                 Some(LoginFlow::Claude { .. }) => {
                     return Ok(AgentLoginPoll {
+                code: None,
                         status: AgentLoginStatus::Pending,
                         message: None,
                         url: None,
@@ -2436,6 +2591,7 @@ impl AgentAccounts {
             }
             self.cancel_login(login_id);
             return Ok(AgentLoginPoll {
+                code: None,
                 status: AgentLoginStatus::Done,
                 message: None,
                 url: None,
@@ -2445,6 +2601,7 @@ impl AgentAccounts {
         if completion == SpawnedCompletion::ExitSuccess && exited == Some(Some(0)) {
             self.cancel_login(login_id);
             return Ok(AgentLoginPoll {
+                code: None,
                 status: AgentLoginStatus::Done,
                 message: None,
                 url: None,
@@ -2471,6 +2628,7 @@ impl AgentAccounts {
             // A CLI's last words can carry an authorize url, a device code or
             // worse — never hand them to the UI (or a log) raw.
             return Ok(AgentLoginPoll {
+                code: None,
                 status: AgentLoginStatus::Error,
                 message: Some(zeron_harness::redact::redact_output(&message)),
                 url: None,
@@ -2498,6 +2656,7 @@ impl AgentAccounts {
                 .register(login_id, port, requester, FLOW_TTL);
         }
         Ok(AgentLoginPoll {
+                code: None,
             status: AgentLoginStatus::Pending,
             message: message.map(|code| format!("Enter the code {code} when asked.")),
             url,
@@ -2526,6 +2685,7 @@ impl AgentAccounts {
                             .register(login_id, port, requester, FLOW_TTL);
                     }
                     return Some(AgentLoginPoll {
+                        code: state.code.clone(),
                         status: AgentLoginStatus::Pending,
                         message: state.message.clone(),
                         url: state.url.clone(),
@@ -2533,12 +2693,14 @@ impl AgentAccounts {
                     });
                 }
                 Some(Ok(())) => AgentLoginPoll {
+                code: None,
                     status: AgentLoginStatus::Done,
                     message: None,
                     url: None,
                     callback_port: None,
                 },
                 Some(Err(message)) => AgentLoginPoll {
+                code: None,
                     status: AgentLoginStatus::Error,
                     message: Some(zeron_harness::redact::redact_output(message)),
                     url: None,
@@ -3198,7 +3360,120 @@ impl AgentAccounts {
                 ),
         )
         .await?;
-        codex_usage_snapshot(&body).ok_or_else(|| schema_error("codex", &body))
+        if let Some(account_id) = str_field(&body, "account_id")
+            && account_id != codex_workspace(&slot.account_key)
+        {
+            return Err(ProbeError::NoCredentials {
+                why: NoCredentials::Missing,
+            });
+        }
+        let reset_count = body
+            .pointer("/rate_limit_reset_credits/available_count")
+            .and_then(|count| count.as_u64());
+        let codex_reset_credits = match reset_count {
+            Some(0) => Some(CodexResetCredits {
+                available_count: 0,
+                credits: Vec::new(),
+            }),
+            _ => self.codex_reset_credits(slot).await.ok(),
+        };
+        // an exhausted account can report no windows yet still hold banked resets
+        let mut snapshot = codex_usage_snapshot(&body)
+            .or_else(|| {
+                codex_reset_credits.is_some().then(|| UsageSnapshot {
+                    plan_label: codex_plan(str_field(&body, "plan_type").as_deref()),
+                    ..Default::default()
+                })
+            })
+            .ok_or_else(|| schema_error("codex", &body))?;
+        snapshot.codex_reset_credits = codex_reset_credits;
+        Ok(snapshot)
+    }
+
+    async fn codex_reset_credits(&self, slot: &Slot) -> Result<CodexResetCredits, ProbeError> {
+        let (access_token, account_id) =
+            codex_slot_auth(slot).map_err(|_| ProbeError::NoCredentials {
+                why: NoCredentials::Missing,
+            })?;
+        let body = probe_json(
+            "codex",
+            "reset-credits",
+            self.inner
+                .http
+                .get(&self.inner.endpoints.codex_reset_credits)
+                .bearer_auth(access_token)
+                .header("chatgpt-account-id", account_id),
+        )
+        .await?;
+        parse_codex_reset_credits(&body).ok_or_else(|| schema_error("codex", &body))
+    }
+
+    pub async fn consume_codex_reset_credit(
+        &self,
+        account_id: &str,
+        credit_id: &str,
+        idempotency_key: &str,
+    ) -> Result<CodexResetOutcome, EngineError> {
+        if credit_id.is_empty() || idempotency_key.is_empty() {
+            return Err(EngineError::Other("Select a reset and try again.".into()));
+        }
+        if let Some(detected) = self.detect_codex() {
+            self.snapshot_detected(HarnessId::Codex, &detected)?;
+        }
+        let slot = self
+            .read_slots(HarnessId::Codex)
+            .into_iter()
+            .find(|slot| slot.id == account_id)
+            .ok_or_else(|| EngineError::Other("This Codex account is no longer saved.".into()))?;
+        let (access_token, provider_account_id) = codex_slot_auth(&slot)?;
+        let usage: serde_json::Value = self
+            .inner
+            .http
+            .get(&self.inner.endpoints.codex_usage)
+            .bearer_auth(access_token)
+            .header("chatgpt-account-id", provider_account_id)
+            .send()
+            .await
+            .map_err(|e| EngineError::Other(format!("Could not verify Codex account: {e}")))?
+            .error_for_status()
+            .map_err(|e| EngineError::Other(format!("Could not verify Codex account: {e}")))?
+            .json()
+            .await
+            .map_err(|e| EngineError::Other(format!("Could not read Codex account: {e}")))?;
+        if str_field(&usage, "account_id").as_deref() != Some(provider_account_id) {
+            return Err(EngineError::Other(
+                "Codex returned a different account. Refresh Accounts and try again.".into(),
+            ));
+        }
+        let body: serde_json::Value = self
+            .inner
+            .http
+            .post(&self.inner.endpoints.codex_consume_reset)
+            .bearer_auth(access_token)
+            .header("chatgpt-account-id", provider_account_id)
+            .json(&serde_json::json!({
+                "redeem_request_id": idempotency_key,
+                "credit_id": credit_id,
+            }))
+            .send()
+            .await
+            .map_err(|e| EngineError::Other(format!("Could not use Codex reset: {e}")))?
+            .error_for_status()
+            .map_err(|e| EngineError::Other(format!("Could not use Codex reset: {e}")))?
+            .json()
+            .await
+            .map_err(|e| EngineError::Other(format!("Could not read Codex reset result: {e}")))?;
+        let outcome = str_field(&body, "code")
+            .ok_or_else(|| EngineError::Other("Codex returned an unknown reset result.".into()))?;
+        if outcome == "reset" || outcome == "already_redeemed" {
+            // keep the last known meters on screen but let the next forced list re-probe at once
+            let key = usage_key(HarnessId::Codex, &slot.account_key);
+            if let Some(entry) = lock(&self.inner.usage).get_mut(&key) {
+                entry.checked_at = 0;
+                entry.retry_at = None;
+            }
+        }
+        Ok(CodexResetOutcome { outcome })
     }
 
     async fn cursor_usage(&self, slot: &Slot) -> Result<UsageSnapshot, ProbeError> {
@@ -3240,12 +3515,35 @@ impl AgentAccounts {
                 .json(&serde_json::json!({})),
         )
         .await?;
-        cursor_usage_window(&body)
-            .map(|window| UsageSnapshot {
-                windows: vec![window],
-                plan_label: None,
-            })
-            .ok_or_else(|| schema_error("cursor", &body))
+        let mut windows = cursor_bucket_windows(&body);
+        if windows.is_empty() {
+            windows.extend(cursor_usage_window(&body));
+        }
+        if windows.is_empty() {
+            return Err(schema_error("cursor", &body));
+        }
+        // Best effort: a failed or absent Grok quota never hides the plan meters.
+        let sand = probe_json(
+            "cursor",
+            "grok",
+            self.inner
+                .http
+                .post(format!("{backend}/{CURSOR_SAND_USAGE}"))
+                .bearer_auth(&access_token)
+                .header("Connect-Protocol-Version", "1")
+                .json(&serde_json::json!({})),
+        )
+        .await
+        .ok();
+        // Cursor, Grok, Other: the weekly Grok quota sits between the two monthly buckets.
+        if let Some(grok) = sand.as_ref().and_then(cursor_grok_window) {
+            windows.insert(1.min(windows.len()), grok);
+        }
+        Ok(UsageSnapshot {
+            windows,
+            plan_label: None,
+            codex_reset_credits: None,
+        })
     }
 
     /// Whether `slot` is provably NOT the grant Claude Code runs on, so zeron
@@ -3581,6 +3879,7 @@ impl AntigravityLogin {
             plan_label: plan.map(str::to_string),
             active: true,
             usage_windows: Vec::new(),
+            codex_reset_credits: None,
             usage_fetched_at: None,
             usage_error: None,
             display_name: Some(label.to_string()),
@@ -3656,6 +3955,7 @@ fn harness_slug(harness: HarnessId) -> &'static str {
         HarnessId::Antigravity => "antigravity",
         HarnessId::Muse => "muse",
         HarnessId::Mock => "mock",
+        HarnessId::Registry(agent) => agent.slug(),
     }
 }
 
@@ -3879,6 +4179,62 @@ fn parse_codex_auth(auth: serde_json::Value) -> Option<Detected> {
         claude_config: None,
         store_key: None,
         identity_known: true,
+    })
+}
+
+// account keys put the user id before "::" so team seats sharing a workspace
+// stay distinct (`parse_codex_auth`), but openai only ever reports the workspace
+fn codex_workspace(account_key: &str) -> &str {
+    account_key
+        .rsplit_once("::")
+        .map_or(account_key, |(_, workspace)| workspace)
+}
+
+fn codex_slot_auth(slot: &Slot) -> Result<(&str, &str), EngineError> {
+    let detected = parse_codex_auth(slot.credentials.clone())
+        .ok_or_else(|| EngineError::Other("This Codex login needs to be refreshed.".into()))?;
+    let tokens = slot.credentials.get("tokens");
+    let account_id = tokens
+        .and_then(|tokens| tokens.get("account_id"))
+        .and_then(|v| v.as_str());
+    let access_token = tokens
+        .and_then(|tokens| tokens.get("access_token"))
+        .and_then(|v| v.as_str());
+    match (account_id, access_token) {
+        (Some(account_id), Some(access_token))
+            if !access_token.is_empty()
+                && account_id == codex_workspace(&slot.account_key)
+                && detected.account_key == slot.account_key =>
+        {
+            Ok((access_token, account_id))
+        }
+        _ => Err(EngineError::Other(
+            "This Codex login could not be verified for reset redemption.".into(),
+        )),
+    }
+}
+
+fn parse_codex_reset_credits(body: &serde_json::Value) -> Option<CodexResetCredits> {
+    let credits = body
+        .get("credits")?
+        .as_array()?
+        .iter()
+        .filter(|credit| {
+            credit.get("status").and_then(|v| v.as_str()) == Some("available")
+                && credit.get("reset_type").and_then(|v| v.as_str()) == Some("codex_rate_limits")
+        })
+        .filter_map(|credit| {
+            Some(CodexResetCredit {
+                id: str_field(credit, "id")?,
+                title: str_field(credit, "title").unwrap_or_else(|| "Full reset".into()),
+                description: str_field(credit, "description"),
+                expires_at: parse_when(credit.get("expires_at")),
+            })
+        })
+        .collect::<Vec<_>>();
+    Some(CodexResetCredits {
+        available_count: credits.len() as u64,
+        credits,
     })
 }
 
@@ -4154,6 +4510,7 @@ fn codex_usage_snapshot(body: &serde_json::Value) -> Option<UsageSnapshot> {
     zeron_proto::plan_usage::codex(body).map(|(windows, plan_label)| UsageSnapshot {
         windows,
         plan_label,
+        codex_reset_credits: None,
     })
 }
 
@@ -4163,6 +4520,49 @@ fn claude_usage_windows(body: &serde_json::Value) -> Option<UsageSnapshot> {
     zeron_proto::plan_usage::claude(body).map(|windows| UsageSnapshot {
         windows,
         plan_label: None,
+        codex_reset_credits: None,
+    })
+}
+
+/// The plan's two monthly buckets as Cursor itself reports them: first-party
+/// models (Composer, Grok, ...; `autoPercentUsed`) and third-party API models
+/// (`apiPercentUsed`). `totalSpend / limit` is wrong once bonus usage is
+/// granted on top of the paid allowance (it counts the bonus against the limit:
+/// 63989 / 7000 = 914% when Cursor shows 49%), so these are read as given.
+fn cursor_bucket_windows(body: &serde_json::Value) -> Vec<AgentUsageWindow> {
+    let Some(plan) = body.get("planUsage") else {
+        return Vec::new();
+    };
+    let resets_at = json_ms(body.get("billingCycleEnd"));
+    [
+        (zeron_proto::CURSOR_USAGE_CURSOR, "autoPercentUsed"),
+        (zeron_proto::CURSOR_USAGE_OTHER, "apiPercentUsed"),
+    ]
+    .into_iter()
+    .filter_map(|(label, field)| {
+        let percent = plan.get(field).and_then(|v| v.as_f64())?;
+        Some(AgentUsageWindow {
+            label: label.to_string(),
+            used_fraction: (percent / 100.0).clamp(0.0, 1.0) as f32,
+            resets_at,
+        })
+    })
+    .collect()
+}
+
+/// `GetSandUsageStatus`: the Grok Bot plan's weekly quota. `usagePercent` is
+/// read on the same 0-100 scale as the plan buckets (observed 0.177784 an hour
+/// into a fresh period), not as a 0-1 fraction.
+fn cursor_grok_window(body: &serde_json::Value) -> Option<AgentUsageWindow> {
+    let percent = body.get("usagePercent").and_then(|v| v.as_f64())?;
+    Some(AgentUsageWindow {
+        label: zeron_proto::CURSOR_USAGE_GROK.to_string(),
+        used_fraction: (percent / 100.0).clamp(0.0, 1.0) as f32,
+        resets_at: body
+            .get("nextResetTimestampUtc")
+            .and_then(|v| v.as_str())
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .map(|t| t.with_timezone(&Utc)),
     })
 }
 
@@ -4894,6 +5294,64 @@ mod tests {
     }
 
     #[test]
+    fn codex_reset_credits_include_only_available_codex_resets() {
+        let body = serde_json::json!({
+            "available_count": 2,
+            "credits": [
+                {
+                    "id": "credit-1",
+                    "reset_type": "codex_rate_limits",
+                    "status": "available",
+                    "title": "Full reset (Weekly + 5 hr)",
+                    "expires_at": "2026-10-04T02:01:00Z"
+                },
+                { "id": "credit-2", "reset_type": "future_type", "status": "available" },
+                { "id": "credit-3", "reset_type": "codex_rate_limits", "status": "redeemed" }
+            ]
+        });
+        let parsed = parse_codex_reset_credits(&body).unwrap();
+        assert_eq!(parsed.available_count, 1);
+        assert_eq!(parsed.credits.len(), 1);
+        assert_eq!(parsed.credits[0].id, "credit-1");
+        assert_eq!(parsed.credits[0].title, "Full reset (Weekly + 5 hr)");
+        assert_eq!(
+            parsed.credits[0].expires_at,
+            Some("2026-10-04T02:01:00Z".parse().unwrap())
+        );
+    }
+
+    #[test]
+    fn codex_reset_auth_rejects_an_account_mismatch() {
+        let claims = serde_json::json!({
+            "email": "alice@example.com",
+            "https://api.openai.com/auth": { "chatgpt_account_id": "account-alice" }
+        });
+        let id_token = format!("x.{}.x", BASE64_URL.encode(claims.to_string()));
+        let credentials = serde_json::json!({
+            "tokens": {
+                "id_token": id_token,
+                "access_token": "access-token",
+                "account_id": "account-bob"
+            }
+        });
+        let detected = parse_codex_auth(credentials.clone()).unwrap();
+        let mut slot = Slot {
+            id: slot_id_for(HarnessId::Codex, &detected.account_key),
+            harness: HarnessId::Codex,
+            account_key: detected.account_key,
+            profile: detected.profile,
+            credentials,
+            claude_config: None,
+            saved_at: 0,
+            created_at: None,
+            store_key: None,
+        };
+        assert!(codex_slot_auth(&slot).is_err());
+        slot.credentials["tokens"]["account_id"] = serde_json::json!("account-alice");
+        assert_eq!(codex_slot_auth(&slot).unwrap().1, "account-alice");
+    }
+
+    #[test]
     fn plan_labels() {
         assert_eq!(
             claude_plan(Some("claude_max"), Some("default_claude_max_20x")).as_deref(),
@@ -4954,6 +5412,41 @@ mod tests {
         // the UI then says "Usage unavailable" instead of showing nothing.
         assert!(claude_usage_windows(&serde_json::json!({ "extra_usage": {} })).is_none());
         assert!(claude_usage_windows(&serde_json::json!({ "five_hour": {} })).is_none());
+    }
+
+    #[test]
+    fn cursor_buckets_read_cursors_own_percentages_not_spend_over_limit() {
+        // Observed Pro+ payload: $570 of bonus spend on a $70 allowance.
+        let body = serde_json::json!({
+            "billingCycleEnd": "1794158314000",
+            "planUsage": {
+                "totalSpend": 63989, "includedSpend": 7000, "bonusSpend": 56989,
+                "limit": 7000,
+                "autoPercentUsed": 48.918, "apiPercentUsed": 48.064,
+                "totalPercentUsed": 48.847,
+            },
+        });
+        let windows = cursor_bucket_windows(&body);
+        assert_eq!(windows.len(), 2);
+        assert_eq!(windows[0].label, "Cursor");
+        assert!((windows[0].used_fraction - 0.48918).abs() < 1e-4);
+        assert_eq!(windows[1].label, "Other");
+        assert!((windows[1].used_fraction - 0.48064).abs() < 1e-4);
+        assert!(windows[0].resets_at.is_some());
+        assert!(cursor_bucket_windows(&serde_json::json!({ "planUsage": {} })).is_empty());
+    }
+
+    #[test]
+    fn cursor_grok_window_is_weekly_percent() {
+        let window = cursor_grok_window(&serde_json::json!({
+            "usagePercent": 0.177784,
+            "nextResetTimestampUtc": "2026-11-04T18:46:22.484Z",
+        }))
+        .expect("window");
+        assert_eq!(window.label, "Grok");
+        assert!((window.used_fraction - 0.00177784).abs() < 1e-7);
+        assert_eq!(window.resets_at.unwrap().timestamp(), 1_793_817_982);
+        assert!(cursor_grok_window(&serde_json::json!({})).is_none());
     }
 
     #[test]
@@ -5203,6 +5696,7 @@ mod probe_tests {
                 resets_at: None,
             }],
             plan_label: None,
+            codex_reset_credits: None,
         }
     }
 
@@ -5736,7 +6230,11 @@ mod login_tests {
             while let Ok((mut socket, _)) = listener.accept().await {
                 let mut request = vec![0u8; 16 * 1024];
                 let _ = socket.read(&mut request).await;
-                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                // (A preview scan elsewhere in the test process probes every
+                // local listener with `HEAD /`: not counted.)
+                if !request.starts_with(b"HEAD ") {
+                    counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
                 let _ = socket
                     .write_all(
                         http_response(status, &[("Content-Type", "application/json")], body)
@@ -6358,5 +6856,41 @@ mod login_tests {
                 .await
                 .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod snapshot_watch_tests {
+    use super::*;
+
+    fn write(path: &Path, contents: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, contents).unwrap();
+    }
+
+    /// Lists publish what they found (for plugins' events), once per change.
+    #[tokio::test]
+    async fn a_list_publishes_its_snapshot_once_per_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = AgentAccountsConfig::isolated(dir.path());
+        write(
+            &config.claude_config_file,
+            &serde_json::json!({ "oauthAccount": { "accountUuid": "u-1", "emailAddress": "one@example.com" } }).to_string(),
+        );
+        write(
+            &config.claude_creds_file(),
+            &serde_json::json!({ "claudeAiOauth": { "accessToken": "at", "refreshToken": "rt", "expiresAt": 1 } }).to_string(),
+        );
+        let accounts = AgentAccounts::new(config);
+        let mut watch = accounts.watch_snapshots();
+        assert!(watch.borrow_and_update().is_none(), "nothing listed yet");
+        let listed = accounts.list(false).await.unwrap();
+        assert!(watch.has_changed().unwrap());
+        assert_eq!(watch.borrow_and_update().as_ref(), Some(&listed));
+        let text = serde_json::to_string(&listed).unwrap();
+        assert!(!text.contains("\"at\"") && !text.contains("\"rt\""), "no credential in a snapshot: {text}");
+        // (A live login is saved again at each list: not a change.)
+        accounts.list(false).await.unwrap();
+        assert!(!watch.has_changed().unwrap(), "the same snapshot again isn't a change");
     }
 }

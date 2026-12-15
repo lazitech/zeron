@@ -2,8 +2,72 @@
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+/// The wire prefix of an agent added from the ACP registry: its harness
+/// slug is `acp.<registry id>` (`acp.gemini`), kept apart from the built-in
+/// slugs (the registry also lists agents Zeron drives itself, `cursor`,
+/// `devin`, …) and safe as a directory name on every platform.
+pub const REGISTRY_SLUG_PREFIX: &str = "acp.";
+
+/// An agent added from the ACP registry, by its interned slug
+/// (`acp.<registry id>`). Interned so [`HarnessId`] stays `Copy` and its
+/// slug `&'static`: the set is bounded by what a device has ever added or
+/// been asked about (the registry lists tens of agents), so the leak is too.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct RegistryAgent(&'static str);
+
+impl RegistryAgent {
+    /// The agent for a registry id (`gemini`), or `None` for one that isn't
+    /// a registry id (the registry's ids are lowercase letters, digits, `-`,
+    /// `_` and `.`, at most 64 long).
+    pub fn new(registry_id: &str) -> Option<Self> {
+        let valid = !registry_id.is_empty()
+            && registry_id.len() <= 64
+            && registry_id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.'))
+            && registry_id.as_bytes()[0].is_ascii_alphanumeric();
+        valid.then(|| Self(intern(&format!("{REGISTRY_SLUG_PREFIX}{registry_id}"))))
+    }
+
+    /// From a harness slug (`acp.gemini`).
+    pub fn from_slug(slug: &str) -> Option<Self> {
+        Self::new(slug.strip_prefix(REGISTRY_SLUG_PREFIX)?)
+    }
+
+    /// The registry's own id (`gemini`).
+    pub fn registry_id(self) -> &'static str {
+        &self.0[REGISTRY_SLUG_PREFIX.len()..]
+    }
+
+    /// The harness slug (`acp.gemini`).
+    pub fn slug(self) -> &'static str {
+        self.0
+    }
+}
+
+impl std::fmt::Debug for RegistryAgent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+fn intern(slug: &str) -> &'static str {
+    use std::collections::HashSet;
+    use std::sync::{Mutex, OnceLock};
+    static SLUGS: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
+    let mut slugs = SLUGS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(known) = slugs.get(slug) {
+        return known;
+    }
+    let leaked: &'static str = Box::leak(slug.to_owned().into_boxed_str());
+    slugs.insert(leaked);
+    leaked
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HarnessId {
     ClaudeCode,
     Codex,
@@ -30,10 +94,47 @@ pub enum HarnessId {
     Muse,
     /// Test harness; never shown in production pickers.
     Mock,
+    /// An agent added from the ACP registry (`acp.<registry id>`), driven by
+    /// the generic ACP harness from its registry entry: every registry
+    /// agent goes through this one path.
+    Registry(RegistryAgent),
+}
+
+impl Serialize for HarnessId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for HarnessId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let slug = std::borrow::Cow::<'de, str>::deserialize(deserializer)?;
+        HarnessId::from_slug(&slug).ok_or_else(|| {
+            serde::de::Error::unknown_variant(
+                &slug,
+                &[
+                    "claude-code",
+                    "codex",
+                    "cursor",
+                    "devin",
+                    "grok",
+                    "hermes",
+                    "fx",
+                    "pi",
+                    "opencode",
+                    "antigravity",
+                    "muse",
+                    "mock",
+                    "acp.<registry id>",
+                ],
+            )
+        })
+    }
 }
 
 impl HarnessId {
-    /// Every harness, in declaration order.
+    /// Every built-in harness, in declaration order (a registry agent is
+    /// one a device added: the engine's registry lists those).
     pub const ALL: [HarnessId; 12] = [
         HarnessId::ClaudeCode,
         HarnessId::Codex,
@@ -64,12 +165,50 @@ impl HarnessId {
             HarnessId::Antigravity => "antigravity",
             HarnessId::Muse => "muse",
             HarnessId::Mock => "mock",
+            HarnessId::Registry(agent) => agent.slug(),
         }
     }
 
     /// Inverse of [`Self::as_str`]; `None` for a slug this build does not know.
     pub fn from_slug(slug: &str) -> Option<HarnessId> {
+        if let Some(agent) = RegistryAgent::from_slug(slug) {
+            return Some(HarnessId::Registry(agent));
+        }
         Self::ALL.into_iter().find(|id| id.as_str() == slug)
+    }
+
+    /// The registry agent this is, if it is one.
+    pub fn registry(self) -> Option<RegistryAgent> {
+        match self {
+            HarnessId::Registry(agent) => Some(agent),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod registry_slug_tests {
+    use super::*;
+
+    #[test]
+    fn registry_agents_round_trip_as_namespaced_slugs() {
+        let id = HarnessId::from_slug("acp.gemini").expect("a registry slug");
+        assert_eq!(id.as_str(), "acp.gemini");
+        assert_eq!(id.registry().map(RegistryAgent::registry_id), Some("gemini"));
+        assert_eq!(serde_json::to_value(id).unwrap(), serde_json::json!("acp.gemini"));
+        let back: HarnessId = serde_json::from_value(serde_json::json!("acp.gemini")).unwrap();
+        assert_eq!(back, id);
+        // Interned: the same slug is the same id, whichever way it came.
+        assert_eq!(RegistryAgent::new("gemini").map(HarnessId::Registry), Some(id));
+        // A built-in's slug stays the built-in, never a registry agent.
+        assert_eq!(HarnessId::from_slug("cursor"), Some(HarnessId::Cursor));
+        let cursor: HarnessId = serde_json::from_value(serde_json::json!("claude-code")).unwrap();
+        assert_eq!(cursor, HarnessId::ClaudeCode);
+        // Not a registry id: refused, as an unknown slug always was.
+        for bad in ["acp.", "acp.Gemini", "acp.../x", "acp.-x", "gemini", "acp.a/b"] {
+            assert_eq!(HarnessId::from_slug(bad), None, "{bad}");
+        }
+        assert!(serde_json::from_value::<HarnessId>(serde_json::json!("nope")).is_err());
     }
 }
 
@@ -184,6 +323,10 @@ pub struct HarnessUpdateStatus {
     /// Provider command shown when mutation cannot be safely automated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manual_command: Option<String>,
+    /// During `WaitingForIdle`, why this update has to wait for running chats,
+    /// in words for the person. Absent from older engines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_reason: Option<String>,
     /// The installed release is known not to work with (or isn't supported
     /// by) this engine's zeron.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -272,6 +415,10 @@ pub enum AccessMode {
     Supervised,
     /// Apply file changes without asking; ask before anything else.
     AutoAcceptEdits,
+    /// The agent's own auto mode: its reviewer (Claude Code's classifier,
+    /// Codex's auto-review) approves safe actions and blocks risky ones;
+    /// what it escalates is asked. Only agents that have one list it.
+    Auto,
     /// Run commands and change files without asking. Every run before modes
     /// existed ran this way, so it is the default.
     #[default]
@@ -279,10 +426,20 @@ pub enum AccessMode {
 }
 
 impl AccessMode {
-    /// Every mode, least to most trusting (the picker's order).
+    /// The modes every permission-aware agent honors, least to most
+    /// trusting (the picker's order). [`AccessMode::Auto`] is offered only
+    /// by agents with an auto mode of their own ([`AccessMode::WITH_AUTO`]).
     pub const ALL: [AccessMode; 3] = [
         AccessMode::Supervised,
         AccessMode::AutoAcceptEdits,
+        AccessMode::FullAccess,
+    ];
+
+    /// [`AccessMode::ALL`] with the agent's own auto mode, in order.
+    pub const WITH_AUTO: [AccessMode; 4] = [
+        AccessMode::Supervised,
+        AccessMode::AutoAcceptEdits,
+        AccessMode::Auto,
         AccessMode::FullAccess,
     ];
 
@@ -290,10 +447,26 @@ impl AccessMode {
         *self == AccessMode::FullAccess
     }
 
+    /// Resolve the requested mode against an agent's capabilities. Auto
+    /// falls back only to a stricter offered mode; None means the run must
+    /// be refused. Other unsupported modes retain their legacy fallback.
+    pub fn honored_by(self, modes: &[AccessMode]) -> Option<AccessMode> {
+        if modes.contains(&self) {
+            return Some(self);
+        }
+        if self == AccessMode::Auto {
+            return [AccessMode::AutoAcceptEdits, AccessMode::Supervised]
+                .into_iter()
+                .find(|mode| modes.contains(mode));
+        }
+        Some(AccessMode::FullAccess)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             AccessMode::Supervised => "Supervised",
             AccessMode::AutoAcceptEdits => "Auto-accept edits",
+            AccessMode::Auto => "Auto",
             AccessMode::FullAccess => "Full access",
         }
     }
@@ -302,9 +475,50 @@ impl AccessMode {
         match self {
             AccessMode::Supervised => "Ask before commands and file changes.",
             AccessMode::AutoAcceptEdits => "Apply edits, ask before other actions.",
+            AccessMode::Auto => "The agent's reviewer approves safe actions; risky ones ask.",
             AccessMode::FullAccess => "Run commands and edits without asking.",
         }
     }
+}
+
+impl SandboxLevel {
+    /// Every level, least to most trusting.
+    pub const ALL: [SandboxLevel; 3] = [
+        SandboxLevel::ReadOnly,
+        SandboxLevel::WorkspaceWrite,
+        SandboxLevel::DangerFullAccess,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SandboxLevel::ReadOnly => "read-only",
+            SandboxLevel::WorkspaceWrite => "workspace-write",
+            SandboxLevel::DangerFullAccess => "danger-full-access",
+        }
+    }
+}
+
+/// What an agent-made chat may run with: `sandbox` and `access` no more
+/// trusting than its creator's (`ceiling`), and whether either was lowered.
+/// A chat created through Zeron's MCP never gets more access than the chat
+/// that created it.
+pub fn cap_access(
+    (sandbox, access): (SandboxLevel, AccessMode),
+    (max_sandbox, max_access): (SandboxLevel, AccessMode),
+) -> (SandboxLevel, AccessMode, bool) {
+    fn rank<T: PartialEq>(all: &[T], x: &T) -> usize {
+        all.iter().position(|y| y == x).unwrap_or(0)
+    }
+    let sandbox_over = rank(&SandboxLevel::ALL, &sandbox) > rank(&SandboxLevel::ALL, &max_sandbox);
+    // (Ranked among every mode: one missing from the list would rank as the
+    // least trusting, and slip under any ceiling.)
+    let access_over =
+        rank(&AccessMode::WITH_AUTO, &access) > rank(&AccessMode::WITH_AUTO, &max_access);
+    (
+        if sandbox_over { max_sandbox } else { sandbox },
+        if access_over { max_access } else { access },
+        sandbox_over || access_over,
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -325,10 +539,30 @@ pub struct Model {
     /// mirroring the Electron app's `ModelInfo.description`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Where the model is served from, for a harness that reaches models
+    /// through several providers (Pi signed in to both Codex and OpenCode
+    /// can list the same model twice). `None` for a harness with one source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<ModelProvider>,
     #[serde(default)]
     pub reasoning_levels: Vec<ReasoningLevel>,
     #[serde(default)]
     pub options: Vec<ModelOption>,
+    /// The harness's own default: what a chat that names no model runs. A
+    /// catalog lists its rows best-first, so the default need not lead it;
+    /// clients pick the marked row and fall back to the first row when none
+    /// is marked (catalogs from older engines mark none).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub default: bool,
+}
+
+/// A model's provider: its stable id as the harness names it (`openai-codex`,
+/// `opencode`) and its name as people say it (`Codex`, `OpenCode`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelProvider {
+    pub id: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -399,6 +633,14 @@ pub struct RunRequest {
     /// no Zeron tools; title runs never carry it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp: Option<McpServer>,
+    /// Native MCP servers from the host's plugins (those `on` with `native`
+    /// allowed and an `mcp` entry), each run from the plugin's verified
+    /// snapshot. Drivers add them next to [`Self::mcp`]; a driver that can
+    /// take only one server skips them. Stamped by the HOST engine for local
+    /// runs, like `mcp`: a host must replace whatever a sender put here, never
+    /// run it. Additive + serde-defaulted for wire compat.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_mcp: Vec<McpServer>,
     /// Host-resolved environment for the spawned agent process (credential
     /// broker secrets on a Cloud device: `CODEX_HOME`, `GH_TOKEN`,
     /// `ANTHROPIC_API_KEY`, …). Filled by the HOST right before the request
@@ -431,6 +673,7 @@ impl std::fmt::Debug for RunRequest {
             worktree,
             mcp,
             env,
+            extra_mcp,
         } = self;
         f.debug_struct("RunRequest")
             .field("prompt", prompt)
@@ -447,6 +690,7 @@ impl std::fmt::Debug for RunRequest {
             .field("attachments", attachments)
             .field("worktree", worktree)
             .field("mcp", mcp)
+            .field("extra_mcp", extra_mcp)
             .field("env", &env.keys().collect::<Vec<_>>())
             .finish()
     }
@@ -456,7 +700,12 @@ impl std::fmt::Debug for RunRequest {
 /// of whatever the user configured. Each driver spells it in its own dialect
 /// (Claude `--mcp-config`, ACP `session/new` `mcpServers`, Codex
 /// `mcp_servers.*` config overrides).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+///
+/// Zeron's own server also carries [`Self::http`]: the engine serves its
+/// tools itself, over loopback Streamable HTTP, so a driver whose agent
+/// speaks HTTP MCP adds that and starts no process. `command`/`args`/`env`
+/// then name a small stdio-to-HTTP proxy for agents that only speak stdio.
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpServer {
     pub name: String,
@@ -465,9 +714,78 @@ pub struct McpServer {
     pub args: Vec<String>,
     #[serde(default)]
     pub env: std::collections::BTreeMap<String, String>,
+    /// The same server over Streamable HTTP, for agents that speak it.
+    /// Additive + serde-defaulted for wire compat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http: Option<McpHttp>,
+}
+
+/// Values of these keys are credentials: never printed.
+const SECRET_ENV: [&str; 1] = [McpServer::TOKEN_ENV];
+
+/// Hand-written so a `{:?}` never prints a run's MCP token.
+impl std::fmt::Debug for McpServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let env: std::collections::BTreeMap<&str, &str> = self
+            .env
+            .iter()
+            .map(|(key, value)| {
+                let value = if SECRET_ENV.contains(&key.as_str()) {
+                    "<redacted>"
+                } else {
+                    value.as_str()
+                };
+                (key.as_str(), value)
+            })
+            .collect();
+        f.debug_struct("McpServer")
+            .field("name", &self.name)
+            .field("command", &self.command)
+            .field("args", &self.args)
+            .field("env", &env)
+            .field("http", &self.http)
+            .finish()
+    }
+}
+
+/// An MCP server's Streamable HTTP endpoint: its URL and the headers every
+/// request carries (the run's bearer token).
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpHttp {
+    pub url: String,
+    #[serde(default)]
+    pub headers: std::collections::BTreeMap<String, String>,
+}
+
+impl McpHttp {
+    /// The bearer token of an `Authorization: Bearer …` header, if any.
+    pub fn bearer_token(&self) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+            .and_then(|(_, value)| value.strip_prefix("Bearer "))
+    }
+}
+
+/// Header names only: the values are credentials.
+impl std::fmt::Debug for McpHttp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpHttp")
+            .field("url", &self.url)
+            .field("headers", &self.headers.keys().collect::<Vec<_>>())
+            .finish()
+    }
 }
 
 impl McpServer {
+    /// The stdio proxy's endpoint URL ([`Self::http`]'s, for agents that
+    /// only speak stdio).
+    pub const URL_ENV: &'static str = "ZERON_MCP_URL";
+    /// The stdio proxy's bearer token: the run's own, scoped to its chat and
+    /// revoked when the run ends.
+    pub const TOKEN_ENV: &'static str = "ZERON_MCP_TOKEN";
+
     /// Set to `1` on Zeron's own server when its host turned the provider's
     /// native subagents off (Settings → Providers) and the chat has no
     /// parent: the agent delegates through this server's side chats instead,
@@ -478,6 +796,26 @@ impl McpServer {
         self.env
             .get(Self::SIDE_CHATS_ONLY_ENV)
             .is_some_and(|value| value == "1")
+    }
+
+    /// The chat Zeron's own server speaks for, set when the engine launched
+    /// it for a chat's run (its in-chat tools are offered only then).
+    pub const CHAT_ID_ENV: &'static str = "ZERON_CHAT_ID";
+
+    /// Set to `1` on Zeron's own server for a chat's run when the runtime
+    /// brings its agent back on its own as background work ends: only then
+    /// is the agent offered `wait_on_background` (anywhere else a turn that
+    /// ends is the agent done, and the call would only be refused).
+    pub const WAITS_ON_BACKGROUND_ENV: &'static str = "ZERON_WAITS_ON_BACKGROUND";
+
+    /// Whether this is Zeron's server for a chat's run whose agent may say
+    /// it waits on background work.
+    pub fn waits_on_background(&self) -> bool {
+        self.env.get(Self::CHAT_ID_ENV).is_some_and(|id| !id.is_empty())
+            && self
+                .env
+                .get(Self::WAITS_ON_BACKGROUND_ENV)
+                .is_some_and(|value| value == "1")
     }
 }
 
@@ -515,6 +853,25 @@ pub const ASYNC_QUESTION_PREFIX: &str = "async:";
 /// Whether an input part's request id marks a non-blocking question.
 pub fn is_async_question(request_id: &str) -> bool {
     request_id.starts_with(ASYNC_QUESTION_PREFIX)
+}
+
+/// Bytes of a command's output a harness adapter puts on its
+/// [`AgentEvent::ToolResult`]: the END of it, where a build's error or a
+/// test run's summary is. The doc keeps far less (a 10-line / 1 KB tail);
+/// this bounds what the run journal holds per command.
+pub const COMMAND_OUTPUT_CAP: usize = 32 * 1024;
+
+/// The last [`COMMAND_OUTPUT_CAP`] bytes of a command's output, started on a
+/// char boundary; `None` when it printed nothing.
+pub fn command_output_cap(text: &str) -> Option<String> {
+    if text.is_empty() {
+        return None;
+    }
+    let mut start = text.len().saturating_sub(COMMAND_OUTPUT_CAP);
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    Some(text[start..].to_owned())
 }
 
 /// A decoded tool invocation, reduced to the fields each kind renders.
@@ -760,6 +1117,43 @@ pub struct SlashCommand {
     pub input_hint: Option<String>,
 }
 
+/// One image embedded in a tool result, held only until the engine stores
+/// a copy under the profile uploads directory. Never journaled.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolResultImage {
+    pub name: String,
+    pub data_base64: String,
+}
+
+/// A verdict from an agent's structured reviewer metadata, such as
+/// Codex's auto-review, in [`AccessMode::Auto`]. Shown on the call so a
+/// person can tell what the reviewer let through or stopped. Tool output
+/// alone is not evidence that a reviewer made a decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ToolReviewStatus {
+    /// The reviewer is looking at it.
+    Reviewing,
+    /// The reviewer let it run.
+    Approved,
+    /// The reviewer stopped it; it didn't run.
+    Denied,
+    /// The reviewer didn't decide in time.
+    TimedOut,
+}
+
+/// A reviewer's verdict on a tool call: its status, and, when the reviewer
+/// says, how risky it judged the call (`low` to `critical`) and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolReview {
+    pub status: ToolReviewStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 /// A file modification carried inline on a tool result (ACP
 /// `ToolCallContent::Diff`). `old_text: None` means a new file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -871,13 +1265,34 @@ pub enum AgentEvent {
         id: String,
         is_error: bool,
         /// Tool output text, capped by the emitting harness (ACP tool-call
-        /// content; claude/codex adapters never populate it). The doc-side
-        /// fold applies its own byte cap before anything persists.
+        /// content; the claude/codex adapters send a command's output only,
+        /// its last [`COMMAND_OUTPUT_CAP`] bytes). The doc-side fold keeps a
+        /// short redacted tail of a command's output and drops every other
+        /// tool's before anything persists.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output: Option<String>,
         /// Inline file diff for edit-shaped tools (ACP `Diff` content).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         diff: Option<ToolDiff>,
+        /// Uploads paths of images that were embedded in this result. The
+        /// engine fills this before journaling; adapters leave it empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        preview_paths: Vec<String>,
+        /// In-memory image bytes for the engine to store. Never serialized.
+        #[serde(skip)]
+        image_payloads: Vec<ToolResultImage>,
+        /// A command's exit status, when the harness reported one (Claude
+        /// Code's Bash, Codex's command execution). Absent for other tools,
+        /// a command still running in the background, or one that never ran.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exit_code: Option<i32>,
+    },
+    /// The agent's own reviewer on tool call `id` (Auto): reviewing it,
+    /// or its verdict. Folds onto the call's part; a later one replaces it.
+    #[serde(rename_all = "camelCase")]
+    ToolReviewed {
+        id: String,
+        review: ToolReview,
     },
     /// Latest context occupancy, independent of cumulative billing usage.
     /// Missing fields preserve the previous measurement; zero tokens is valid.
@@ -1010,6 +1425,54 @@ pub enum AgentEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auto_ranks_between_auto_accept_edits_and_full_access() {
+        let ws = SandboxLevel::WorkspaceWrite;
+        // A supervised or auto-accept-edits chat can't hand work to Auto.
+        for max in [AccessMode::Supervised, AccessMode::AutoAcceptEdits] {
+            assert_eq!(
+                cap_access((ws, AccessMode::Auto), (ws, max)),
+                (ws, max, true)
+            );
+        }
+        // Auto caps full access, and lets Auto and what's below it through.
+        assert_eq!(
+            cap_access((ws, AccessMode::FullAccess), (ws, AccessMode::Auto)),
+            (ws, AccessMode::Auto, true)
+        );
+        for asked in [
+            AccessMode::Supervised,
+            AccessMode::AutoAcceptEdits,
+            AccessMode::Auto,
+        ] {
+            assert_eq!(
+                cap_access((ws, asked), (ws, AccessMode::Auto)),
+                (ws, asked, false)
+            );
+        }
+        assert_eq!(
+            serde_json::to_string(&AccessMode::Auto).unwrap(),
+            "\"auto\""
+        );
+    }
+
+    #[test]
+    fn auto_falls_back_to_the_nearest_stricter_mode() {
+        use AccessMode::*;
+        assert_eq!(Auto.honored_by(&AccessMode::WITH_AUTO), Some(Auto));
+        assert_eq!(Auto.honored_by(&AccessMode::ALL), Some(AutoAcceptEdits));
+        assert_eq!(Auto.honored_by(&[Supervised, FullAccess]), Some(Supervised));
+        // With no safe fallback, the caller must refuse to run.
+        assert_eq!(Auto.honored_by(&[FullAccess]), None);
+        assert_eq!(Auto.honored_by(&[]), None);
+        // The other modes fall back as before.
+        assert_eq!(Supervised.honored_by(&[FullAccess]), Some(FullAccess));
+        assert_eq!(
+            AutoAcceptEdits.honored_by(&AccessMode::ALL),
+            Some(AutoAcceptEdits)
+        );
+    }
 
     #[test]
     fn agent_event_round_trips() {
@@ -1228,6 +1691,7 @@ mod tests {
             error: None,
             can_apply: true,
             manual_command: Some("claude update".into()),
+            wait_reason: None,
             compatibility: None,
             held_back: None,
         };

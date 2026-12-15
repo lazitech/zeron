@@ -369,12 +369,12 @@ async fn repository_identity_spans_worktrees_and_clones() {
     assert!(local.starts_with("local:"), "{local}");
     git(
         &empty,
-        &["remote", "add", "upstream", "git@github.com:Anara/Comet.git"],
+        &["remote", "add", "upstream", "git@github.com:Example/Comet.git"],
     )
     .await;
     assert_eq!(
         repos.repository_identity(&empty).await.unwrap(),
-        "github.com/anara/comet"
+        "github.com/example/comet"
     );
 }
 
@@ -1097,6 +1097,103 @@ async fn git_status_enumerates_untracked_symlinks_without_reading_their_targets(
     );
 }
 
+/// A project's file tree follows a space, with no chat open: its checkout is
+/// still looked at while the tree is, and only that one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn git_status_for_a_project_keeps_its_checkout_scanned() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("repo");
+    let other = tmp.path().join("other");
+    init_repo(&root).await;
+    init_repo(&other).await;
+    std::fs::write(root.join("a.txt"), "first edit\n").unwrap();
+    let core = assemble(&tmp.path().join("data"));
+    for (space, chat, path) in [
+        ("space", "chat", &root),
+        ("other-space", "other-chat", &other),
+    ] {
+        core.workspace
+            .create_space(space, &core.device_id, &path.to_string_lossy(), None, true)
+            .unwrap();
+        core.workspace
+            .create_chat(chat, Some(space), None, None, None)
+            .unwrap();
+    }
+    core.diff_sync.reconcile_now().await;
+    assert!(core.diff_sync.tracked_checkouts().is_empty());
+    let client = zeron_rpc::memory_client(core.rpc_service());
+    let mut stream = client
+        .subscribe_checked(
+            methods::WATCH_WORKSPACE_GIT_STATUS,
+            serde_json::json!({"spaceId": "space"}),
+        )
+        .await
+        .unwrap();
+    let status = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let value = stream.recv().await.expect("stream alive");
+            let frame: zeron_proto::WorkspaceGitStatusFrame =
+                serde_json::from_value(value).unwrap();
+            if let Some(status) = frame.status {
+                return status;
+            }
+        }
+    })
+    .await
+    .expect("the project's status arrives with no chat open");
+    assert_eq!(status.files[0].path, "a.txt");
+    assert_eq!(
+        core.diff_sync.tracked_checkouts().len(),
+        1,
+        "the other project isn't scanned"
+    );
+}
+
+/// The Changes pane of a chat on another device: the transcript stream that
+/// keeps a local chat scanned never reaches its host, so the diff watch names
+/// the chat. A watch naming none doesn't start a scan.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn checkout_diff_watch_naming_a_chat_keeps_it_scanned() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("repo");
+    init_repo(&root).await;
+    std::fs::write(root.join("a.txt"), "first edit\n").unwrap();
+    let core = assemble(&tmp.path().join("data"));
+    core.workspace
+        .create_space("space", &core.device_id, &root.to_string_lossy(), None, true)
+        .unwrap();
+    core.workspace
+        .create_chat("chat", Some("space"), None, None, None)
+        .unwrap();
+    let client = zeron_rpc::memory_client(core.rpc_service());
+    let _everything = client
+        .subscribe(methods::WATCH_CHECKOUT_DIFFS, serde_json::Value::Null)
+        .await
+        .unwrap();
+    core.diff_sync.reconcile_now().await;
+    assert!(core.diff_sync.tracked_checkouts().is_empty());
+
+    let mut named = client
+        .subscribe(
+            methods::WATCH_CHECKOUT_DIFFS,
+            serde_json::json!({"chatId": "chat"}),
+        )
+        .await
+        .unwrap();
+    let files = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let value = named.recv().await.expect("stream alive");
+            let diffs: Vec<zeron_proto::CheckoutDiff> = serde_json::from_value(value).unwrap();
+            if let Some(diff) = diffs.first() {
+                return diff.files.clone();
+            }
+        }
+    })
+    .await
+    .expect("the chat's diff arrives");
+    assert_eq!(files[0].path, "a.txt");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn git_status_stream_is_scoped_deduplicated_and_resets_after_commit() {
     use zeron_proto::CheckoutGitStatus;
@@ -1558,6 +1655,7 @@ async fn diff_sync_publishes_without_rewriting_chat_branch() {
     core.workspace
         .create_chat("chat-diff", Some("space-diff"), None, None, None)
         .expect("chat row");
+    let _interest = core.diff_sync.retain_chat("chat-diff");
     core.diff_sync.reconcile_now().await;
 
     // Initial snapshot lands after the debounce; poll the watch.
@@ -2474,6 +2572,48 @@ async fn rpc_dispatch_for_m5_methods() {
         .expect("OpenTerminal");
     let terminal_id = session["id"].as_str().expect("terminal id").to_string();
     assert_eq!(session["cwd"], repo_path);
+    assert_eq!(
+        core.terminals.chats().get(&terminal_id).map(String::as_str),
+        Some("chat-term")
+    );
+
+    // A chat another device runs (seen here, as a Cloud machine sees every
+    // chat): its folder is a path there, and its session row is its host's,
+    // so the terminal neither starts in it nor joins it. (No project: a
+    // project's chats run on the project's device.)
+    client
+        .call(
+            methods::MUTATE,
+            serde_json::json!({
+                "op": "createChat",
+                "chatId": "chat-elsewhere",
+                "deviceId": "another-device",
+                "cwd": repo_path,
+            }),
+        )
+        .await
+        .expect("createChat elsewhere");
+    assert_eq!(
+        core.workspace.chat("chat-elsewhere").unwrap().unwrap().device_id,
+        "another-device"
+    );
+    let elsewhere = client
+        .call(
+            methods::OPEN_TERMINAL,
+            serde_json::json!({ "chatId": "chat-elsewhere", "cols": 80, "rows": 24 }),
+        )
+        .await
+        .expect("OpenTerminal for a chat run elsewhere");
+    assert_ne!(elsewhere["cwd"], repo_path);
+    let elsewhere_id = elsewhere["id"].as_str().expect("terminal id");
+    assert!(!core.terminals.chats().contains_key(elsewhere_id));
+    client
+        .call(
+            methods::CLOSE_TERMINAL,
+            serde_json::json!({ "terminalId": elsewhere_id }),
+        )
+        .await
+        .expect("CloseTerminal elsewhere");
 
     // New-chat canvas: no chat row. The space id in chatId is enough even
     // when the UI still sends `~` (spaces watch not landed) or omits cwd.

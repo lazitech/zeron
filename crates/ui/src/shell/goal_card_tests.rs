@@ -17,7 +17,7 @@ fn update_goal(shell: &mut Shell, goal_snapshot: Option<GoalSnapshot>, cx: &mut 
     shell.state.update(cx, |state, cx| {
         state.receive_transcript_update(
             zeron_doc::TranscriptUpdate {
-                frame: zeron_doc::TranscriptFrame::reset(&[]),
+                frame: zeron_doc::TranscriptFrame::reset::<zeron_doc::SessionMessageEntry>(&[]),
                 context_usage: None,
                 session_usage: None,
                 goal_snapshot,

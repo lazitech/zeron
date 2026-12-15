@@ -271,6 +271,9 @@ mod tests {
                 is_error: false,
                 output: None,
                 diff: None,
+                preview_paths: Vec::new(),
+                image_payloads: Vec::new(),
+                exit_code: None,
             },
         ];
         for reasoning in [false, true] {

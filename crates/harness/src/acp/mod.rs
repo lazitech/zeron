@@ -34,6 +34,10 @@
 
 mod antigravity_paths;
 mod devin_models;
+mod hermes_names;
+/// How long Hermes's model names may take to read before the list goes
+/// out with ids.
+const HERMES_NAMING_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 mod normalize;
 // Kept visible to the native Pi driver while the legacy ACP compatibility
 // seam remains available to callers/tests.
@@ -287,8 +291,10 @@ fn grok_spec() -> AcpAgentSpec {
              `npm install -g @xai-official/grok`; set GROK_EXECUTABLE to override)",
         models: || {
             vec![Model {
+                default: false,
                 id: "grok-4.5".into(),
                 label: "Grok 4.5".into(),
+                provider: None,
                 description: Some("xAI's coding model — 500k context".into()),
                 reasoning_levels: vec![
                     ReasoningLevel::Low,
@@ -364,22 +370,28 @@ fn devin_spec() -> AcpAgentSpec {
         models: || {
             vec![
                 Model {
+                    default: false,
                     id: "swe-1-7-medium".into(),
                     label: "SWE-1.7 Medium".into(),
+                    provider: None,
                     description: Some("Devin's default coding model".into()),
                     reasoning_levels: Vec::new(),
                     options: Vec::new(),
                 },
                 Model {
+                    default: false,
                     id: "claude-fable-5-1-high".into(),
                     label: "Claude Fable 5.1 High".into(),
+                    provider: None,
                     description: Some("Anthropic's frontier model through Devin".into()),
                     reasoning_levels: Vec::new(),
                     options: Vec::new(),
                 },
                 Model {
+                    default: false,
                     id: "adaptive".into(),
                     label: "Adaptive".into(),
+                    provider: None,
                     description: Some("Devin picks the model per request".into()),
                     reasoning_levels: Vec::new(),
                     options: Vec::new(),
@@ -406,6 +418,43 @@ fn devin_spec() -> AcpAgentSpec {
         // Only Devin's `bypass` mode value is known; which of its others
         // asks before every command and edit is not.
         access_modes: FULL_ACCESS_ONLY,
+    }
+}
+
+/// The spec every registry agent shares: nothing about the agent beyond its
+/// id and name, its launch read from its record each time (an update moves
+/// it), its models and sign-in from its own handshake.
+fn registry_spec(agent: zeron_proto::RegistryAgent, name: &str) -> AcpAgentSpec {
+    AcpAgentSpec {
+        id: HarnessId::Registry(agent),
+        // (Interned with the agent's id: bounded by the agents ever added.)
+        display_name: Box::leak(name.to_owned().into_boxed_str()),
+        executable: agent.registry_id(),
+        env_override: "",
+        args: &[],
+        npm_package: None,
+        archive: None,
+        extra_paths: Vec::new,
+        cli_executable: agent.registry_id(),
+        cli_extra_paths: Vec::new,
+        install_hint: "Add it again from Settings → Providers → Add an agent.",
+        models: Vec::new,
+        // Steers wait for the turn's end: what an unknown agent does with a
+        // cancel mid-turn isn't known.
+        steering_mode: SteeringMode::TurnBoundary,
+        reasoning_levels: &[],
+        prompt_transform: identity_transform,
+        effort_values: default_effort_values,
+        ladder_extras: &[],
+        prompt_complete_extension: false,
+        prompt_stall: None,
+        stall_hint: "The agent may be waiting on its own sign-in or setup.",
+        effort_in_model_id: false,
+        auth_method: None,
+        skill_dirs: Vec::new,
+        hidden_commands: &[],
+        drops_unstarted_cancelled_prompt: false,
+        access_modes: &[AccessMode::Supervised, AccessMode::FullAccess],
     }
 }
 
@@ -483,15 +532,19 @@ fn hermes_spec() -> AcpAgentSpec {
         models: || {
             vec![
                 Model {
+                    default: false,
                     id: "hermes-4-405b".into(),
                     label: "Hermes 4 405B".into(),
+                    provider: None,
                     description: Some("Nous Research's hybrid-reasoning flagship".into()),
                     reasoning_levels: Vec::new(),
                     options: Vec::new(),
                 },
                 Model {
+                    default: false,
                     id: "hermes-4-70b".into(),
                     label: "Hermes 4 70B".into(),
+                    provider: None,
                     description: Some("Faster Hermes 4 — same post-training, 70B".into()),
                     reasoning_levels: Vec::new(),
                     options: Vec::new(),
@@ -541,6 +594,8 @@ fn pi_spec() -> AcpAgentSpec {
             vec![Model {
                 id: "default".into(),
                 label: "pi default".into(),
+                default: false,
+                provider: None,
                 description: Some("Runs the model configured in pi (`pi` settings)".into()),
                 reasoning_levels: vec![
                     ReasoningLevel::Minimal,
@@ -919,7 +974,7 @@ pub fn prune_superseded_antigravity_installs() {
 }
 
 #[cfg(unix)]
-fn running_command_lines() -> Option<Vec<String>> {
+pub(crate) fn running_command_lines() -> Option<Vec<String>> {
     let output = std::process::Command::new("/bin/ps")
         .args(["-axww", "-o", "command="])
         .stdin(std::process::Stdio::null())
@@ -937,7 +992,7 @@ fn running_command_lines() -> Option<Vec<String>> {
 
 /// the image path of every process this user can inspect.
 #[cfg(windows)]
-fn running_command_lines() -> Option<Vec<String>> {
+pub(crate) fn running_command_lines() -> Option<Vec<String>> {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
@@ -984,7 +1039,7 @@ fn running_command_lines() -> Option<Vec<String>> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn running_command_lines() -> Option<Vec<String>> {
+pub(crate) fn running_command_lines() -> Option<Vec<String>> {
     None
 }
 
@@ -1249,15 +1304,19 @@ fn antigravity_spec() -> AcpAgentSpec {
             use ReasoningLevel::{High, Low, Medium};
             vec![
                 Model {
+                    default: false,
                     id: "gemini-3.7-flash".into(),
                     label: "Gemini 3.7 Flash".into(),
+                    provider: None,
                     description: None,
                     reasoning_levels: vec![Low, Medium, High],
                     options: Vec::new(),
                 },
                 Model {
+                    default: false,
                     id: "gemini-3.1-pro".into(),
                     label: "Gemini 3.1 Pro".into(),
+                    provider: None,
                     description: None,
                     reasoning_levels: vec![Low, High],
                     options: Vec::new(),
@@ -1321,6 +1380,307 @@ pub enum SignInProgress {
     /// the server is being downloaded before sign-in can start.
     /// the agent is waiting on the user at this sign-in url.
     OpenBrowser(String),
+    /// a line the sign-in printed (where a device code to type in shows);
+    /// raw, for the caller to scan and redact, never to show as it is.
+    Output(String),
+}
+
+/// How a registry agent's sign-in fails when it needs typed input: this,
+/// then the command to run in a terminal on the agent's device.
+pub const NEEDS_TERMINAL: &str = "needs a terminal: ";
+
+/// A sign-in method an agent offers in `initialize`'s `authMethods`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum AuthMethod {
+    /// `authenticate` with this id: the agent signs in itself.
+    Agent(String),
+    /// A command run in a terminal: the agent's own launch with these
+    /// arguments after it (`type: "terminal"`), or, as the older
+    /// `_meta["terminal-auth"]` gives it, a `command` of its own with these
+    /// arguments alone (Kimi's `kimi login`).
+    Terminal {
+        command: Option<String>,
+        args: Vec<String>,
+        env: Vec<(String, String)>,
+    },
+}
+
+/// A registry agent's sign-in as it says it is
+/// ([`AcpHarness::registry_sign_in_state`]).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegistrySignIn {
+    pub signed_in: bool,
+    /// Who it's signed in as, when it says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// It offers ACP's `logout`.
+    pub can_sign_out: bool,
+    pub methods: Vec<AuthMethodInfo>,
+}
+
+/// One way an agent offers to sign in (`initialize`'s `authMethods`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthMethodInfo {
+    pub id: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// "agent" (it signs in itself), "terminal" (a command, typed into) or
+    /// "env_var" (a key it reads from its environment).
+    pub kind: String,
+    /// The environment variable(s) an `env_var` method reads.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub vars: Vec<String>,
+    /// Where to get the key, when the agent says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+}
+
+/// The methods `initialize` offers, each with its kind. (A method without a
+/// `type` is the agent's own; one with `_meta["terminal-auth"]` a terminal
+/// one.)
+fn auth_methods(initialized: &Value) -> Vec<AuthMethodInfo> {
+    initialized
+        .get("authMethods")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            let id = m.get("id").and_then(Value::as_str).filter(|id| !id.is_empty() && id.len() <= 128)?;
+            let kind = m
+                .get("type")
+                .and_then(Value::as_str)
+                .or_else(|| m.pointer("/_meta/terminal-auth").map(|_| "terminal"))
+                .unwrap_or("agent");
+            if !matches!(kind, "agent" | "terminal" | "env_var") {
+                return None;
+            }
+            let description = m.get("description").and_then(Value::as_str);
+            // An agent method that says it's a key read from the environment
+            // (Factory Droid's "…set in the FACTORY_API_KEY environment
+            // variable"): a key to paste, as an `env_var` method is.
+            let named_var = (kind == "agent").then(|| description.and_then(env_var_named)).flatten();
+            let kind = if named_var.is_some() { "env_var" } else { kind };
+            let vars = match m.get("vars").and_then(Value::as_array) {
+                Some(vars) => vars
+                    .iter()
+                    .filter_map(|v| v.get("name").and_then(Value::as_str).or_else(|| v.as_str()))
+                    .map(str::to_owned)
+                    .collect(),
+                None => m
+                    .get("varName")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .or(named_var)
+                    .map(|v| vec![v])
+                    .unwrap_or_default(),
+            };
+            Some(AuthMethodInfo {
+                id: id.to_owned(),
+                name: m.get("name").and_then(Value::as_str).unwrap_or(id).to_owned(),
+                description: m.get("description").and_then(Value::as_str).map(str::to_owned),
+                kind: kind.to_owned(),
+                vars,
+                link: m
+                    .get("link")
+                    .and_then(Value::as_str)
+                    .filter(|l| l.starts_with("https://"))
+                    .map(str::to_owned),
+            })
+        })
+        .collect()
+}
+
+/// The environment variable a method's description says it reads a key
+/// from (`FOO_API_KEY`, `FOO_TOKEN`), when it says "environment variable".
+fn env_var_named(description: &str) -> Option<String> {
+    let lower = description.to_ascii_lowercase();
+    if !(lower.contains("environment variable") || lower.contains("env var")) {
+        return None;
+    }
+    description
+        .split(|c: char| !(c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'))
+        .find(|word| {
+            word.len() >= 4
+                && word.len() <= 64
+                && word.contains('_')
+                && word.starts_with(|c: char| c.is_ascii_uppercase())
+                && (word.ends_with("KEY") || word.ends_with("TOKEN"))
+        })
+        .map(str::to_owned)
+}
+
+/// Who an agent says it's signed in as, in a `_meta` it sends: an email,
+/// else an account or user name, at most a level down.
+fn account_in(meta: Option<&Value>) -> Option<String> {
+    fn find(value: &Value, depth: u8) -> Option<String> {
+        let object = value.as_object()?;
+        for want in ["email", "account", "user", "username", "login"] {
+            for (key, v) in object {
+                let key = key.to_ascii_lowercase().replace(['_', '-'], "");
+                if (key == want || key == format!("{want}email") || key == format!("{want}name"))
+                    && let Some(text) = v.as_str().map(str::trim).filter(|t| !t.is_empty() && t.len() <= 200)
+                {
+                    return Some(text.to_owned());
+                }
+            }
+        }
+        if depth == 0 {
+            return None;
+        }
+        object.values().find_map(|v| find(v, depth - 1))
+    }
+    find(meta?, 1)
+}
+
+/// The method `wanted` names, else the first the agent runs itself, else the
+/// first run as a command. (A method without a `type` is the agent's own;
+/// `env_var` methods, gone from the protocol, are passed over.)
+fn choose_auth_method(initialized: &Value, wanted: Option<&str>) -> Option<AuthMethod> {
+    let methods: Vec<&Value> = initialized
+        .get("authMethods")
+        .and_then(Value::as_array)
+        .map(|m| m.iter().collect())
+        .unwrap_or_default();
+    let read = |m: &Value| -> Option<AuthMethod> {
+        let id = m.get("id").and_then(Value::as_str)?;
+        let kind = m
+            .get("type")
+            .and_then(Value::as_str)
+            .or_else(|| m.pointer("/_meta/terminal-auth").map(|_| "terminal"))
+            .unwrap_or("agent");
+        // (A key it reads from its environment isn't signed in this way:
+        // it's pasted, and kept in the agent's environment.)
+        let reads_a_key = m.get("description").and_then(Value::as_str).and_then(env_var_named).is_some();
+        match kind {
+            "agent" if reads_a_key && wanted.is_none() => None,
+            "agent" => Some(AuthMethod::Agent(id.to_owned())),
+            "terminal" => {
+                let legacy = m.pointer("/_meta/terminal-auth").filter(|v| v.is_object());
+                let spec = legacy.unwrap_or(m);
+                let command = legacy
+                    .and_then(|l| l.get("command"))
+                    .and_then(Value::as_str)
+                    .filter(|c| !c.trim().is_empty())
+                    .map(str::to_owned);
+                let args = spec
+                    .get("args")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+                    .unwrap_or_default();
+                let env = spec
+                    .get("env")
+                    .and_then(Value::as_object)
+                    .map(|e| {
+                        e.iter()
+                            .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                Some(AuthMethod::Terminal { command, args, env })
+            }
+            _ => None,
+        }
+    };
+    if let Some(wanted) = wanted {
+        return methods
+            .iter()
+            .find(|m| m.get("id").and_then(Value::as_str) == Some(wanted))
+            .and_then(|m| read(m));
+    }
+    let all: Vec<AuthMethod> = methods.iter().filter_map(|m| read(m)).collect();
+    all.iter()
+        .find(|m| matches!(m, AuthMethod::Agent(_)))
+        .or_else(|| all.first())
+        .cloned()
+}
+
+/// The system's openers (`open`, `xdg-open`) as a sign-in sees them: a web
+/// address goes to `url_file` (beside it, the sign-in's own owner-only
+/// folder) instead of a browser here; anything else goes to the real one.
+#[cfg(unix)]
+fn login_openers(url_file: &Path) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = url_file.parent()?.join("openers");
+    std::fs::create_dir_all(&dir).ok()?;
+    for (name, real) in [("open", "/usr/bin/open"), ("xdg-open", "/usr/bin/xdg-open")] {
+        let script = format!(
+            "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in http://*|https://*) umask 077; \
+             printf '%s\\n' \"$a\" >> '{}'; exit 0;; esac; done\n\
+             [ -x {real} ] && exec {real} \"$@\"\nexit 1\n",
+            url_file.display().to_string().replace('\'', "'\\''")
+        );
+        let path = dir.join(name);
+        std::fs::write(&path, script).ok()?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).ok()?;
+    }
+    Some(dir)
+}
+
+#[cfg(not(unix))]
+fn login_openers(_url_file: &Path) -> Option<PathBuf> {
+    None
+}
+
+/// `dir` first on the child's PATH (as composed for it, else this process's).
+fn prepend_path(cmd: &mut Command, dir: &Path) {
+    let current = cmd
+        .as_std()
+        .get_envs()
+        .find(|(k, _)| *k == "PATH")
+        .and_then(|(_, v)| v.map(std::ffi::OsStr::to_os_string))
+        .or_else(|| std::env::var_os("PATH"))
+        .unwrap_or_default();
+    let mut paths = vec![dir.to_path_buf()];
+    paths.extend(std::env::split_paths(&current));
+    if let Ok(joined) = std::env::join_paths(paths) {
+        cmd.env("PATH", joined);
+    }
+}
+
+/// Whether an ACP error says the agent isn't signed in: the protocol's
+/// `auth_required` (-32000), or its words.
+fn still_signed_out(error: &HarnessError) -> bool {
+    let text = error.to_string().to_ascii_lowercase();
+    text.contains("-32000")
+        || text.contains("auth_required")
+        || text.contains("authentication required")
+        || text.contains("not logged in")
+        || text.contains("please log in")
+}
+
+/// Each line `stream` prints, reported (and any page in it opened).
+async fn report_lines(
+    stream: impl tokio::io::AsyncRead + Unpin,
+    on_progress: std::sync::Arc<dyn Fn(SignInProgress) + Send + Sync>,
+) {
+    let mut lines = crate::lossy_lines::lossy_lines(stream);
+    while let Ok(Some(line)) = lines.next_line().await {
+        tracing::debug!(
+            target: "zeron_harness::acp",
+            "sign-in output: {}",
+            crate::redact::redact_output(&line)
+        );
+        if let Some(url) = sign_in_url(&line) {
+            on_progress(SignInProgress::OpenBrowser(url));
+        }
+        on_progress(SignInProgress::Output(line));
+    }
+}
+
+/// A word as a POSIX shell reads it back.
+fn shell_quote(word: &str) -> String {
+    if !word.is_empty()
+        && word
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_./=:@%+,".contains(&b))
+    {
+        word.to_owned()
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
+    }
 }
 
 fn sign_in_url(line: &str) -> Option<String> {
@@ -1423,6 +1783,44 @@ pub struct AcpHarness {
     models_cache: crate::catalog::Catalog,
     workspace_commands: crate::skills::CommandDiscovery,
     devin_models: std::sync::Arc<devin_models::Catalog>,
+    /// Agents started before their chat's first message ([`Harness::prewarm`]),
+    /// by key: launched, their handshake left to the run.
+    warm: std::sync::Mutex<std::collections::HashMap<String, WarmAgent>>,
+}
+
+/// A parked warm start: the agent process and what it was launched with
+/// (its folder, MCP server and environment: all `spawn_agent` takes).
+struct WarmAgent {
+    cwd: String,
+    mcp: Option<zeron_proto::McpServer>,
+    env: std::collections::BTreeMap<String, String>,
+    spawned: Spawned,
+}
+
+/// What `spawn_agent` hands a run.
+type Spawned = (Option<ScratchDir>, Child, crate::StderrTail, CancellationToken);
+
+fn lock_warm<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// End a warm start no message reached.
+async fn retire_warm(warm: WarmAgent, kill_grace: Duration) {
+    let (scratch, mut child, _, _) = warm.spawned;
+    drop(child.stdin.take());
+    child.shutdown(kill_grace).await;
+    drop(scratch);
+}
+
+/// [`retire_warm`], in the background.
+fn spawn_retire(warm: WarmAgent, kill_grace: Duration) {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => {
+            handle.spawn(retire_warm(warm, kill_grace));
+        }
+        // (No runtime: the child is killed on drop.)
+        Err(_) => drop(warm),
+    }
 }
 
 impl AcpHarness {
@@ -1446,16 +1844,17 @@ impl AcpHarness {
             models_cache: crate::catalog::Catalog::default(),
             workspace_commands: crate::skills::CommandDiscovery::default(),
             devin_models: Default::default(),
+            warm: Default::default(),
         }
     }
 
-    /// The access mode `request` runs with: its own when this agent honors
-    /// it, else full access — as is any auto-approve run.
-    fn access_for(&self, request: &RunRequest) -> AccessMode {
-        if request.auto_approve || !self.spec.access_modes.contains(&request.access) {
-            AccessMode::FullAccess
+    /// Resolve access before launching. Auto must never become full access
+    /// just because an agent cannot honor it.
+    fn access_for(&self, request: &RunRequest) -> Option<AccessMode> {
+        if request.auto_approve {
+            Some(AccessMode::FullAccess)
         } else {
-            request.access
+            request.access.honored_by(self.spec.access_modes)
         }
     }
 
@@ -1483,6 +1882,13 @@ impl AcpHarness {
     #[doc(hidden)]
     pub fn pi() -> Self {
         Self::with_spec(pi_spec())
+    }
+
+    /// An agent added from the ACP registry, launched from its record
+    /// ([`crate::acp_registry`]): the generic harness, the same for every
+    /// registry agent. `name` is how it's shown.
+    pub fn registry(agent: zeron_proto::RegistryAgent, name: &str) -> Self {
+        Self::with_spec(registry_spec(agent, name))
     }
 
     /// google antigravity over its acp server (`agy_acp_server`).
@@ -1593,6 +1999,7 @@ impl AcpHarness {
         if let Some(home) = gemini_home {
             cmd.env("GEMINI_HOME", home);
         }
+        self.registry_environment(&mut cmd);
         if let Some(browser) = browser {
             cmd.env("BROWSER", browser);
         }
@@ -1607,7 +2014,7 @@ impl AcpHarness {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        let mut child = cmd.spawn().map_err(|e| {
+        let mut child = crate::process::spawn_agent(&mut cmd).map_err(|e| {
             let home = std::env::var_os("HOME");
             let cwd = home.as_deref().map(std::path::Path::new);
             crate::executable::spawn_error(e, cwd, || crate::executable::binary_hint(&exe))
@@ -1679,6 +2086,465 @@ impl AcpHarness {
                 SIGN_IN_TIMEOUT.as_secs() / 60
             ))),
         }
+    }
+
+    /// A registry agent's own sign-in, the same for every one: what its
+    /// `initialize` offers (`authMethods`), the one `method` names, else
+    /// the first `agent` method (the agent signs in itself, through
+    /// `authenticate`), else the first `terminal` one (its command run here
+    /// with the method's arguments, no terminal attached). Either way the
+    /// browser is the caller's (`$BROWSER`, captured), its page reported as
+    /// [`SignInProgress::OpenBrowser`], and every line it prints as
+    /// [`SignInProgress::Output`] (a device code). A terminal method that
+    /// stops for typed input fails with [`NEEDS_TERMINAL`] and the command
+    /// to run in a terminal instead.
+    pub async fn sign_in_registry(
+        &self,
+        options: SignInOptions,
+        on_progress: impl Fn(SignInProgress) + Send + Sync + 'static,
+    ) -> Result<(), HarnessError> {
+        let SignInOptions {
+            browser, method, env, ..
+        } = options;
+        let display_name = self.spec.display_name;
+        let on_progress: std::sync::Arc<dyn Fn(SignInProgress) + Send + Sync> =
+            std::sync::Arc::new(on_progress);
+        let (exe, args) = self.resolve_program(false).await?;
+        // A page the agent opens however it opens one: `$BROWSER`, or the
+        // system's opener (macOS `open`, `xdg-open`, as npm's `open` and
+        // most CLIs call it), recorded where the caller reads it, never
+        // opened here (the app opens it on the device the person is at).
+        let openers = env
+            .iter()
+            .find(|(k, _)| k == "ZERON_LOGIN_URL_FILE")
+            .and_then(|(_, file)| login_openers(Path::new(file)));
+        let command = |extra: &[String], extra_env: &[(String, String)]| {
+            let mut cmd = Command::new(&exe);
+            cmd.args(&args).args(extra);
+            crate::compose_child_path(&mut cmd, &exe);
+            if let Some(home) = std::env::var_os("HOME") {
+                cmd.current_dir(home);
+            }
+            self.registry_environment(&mut cmd);
+            if let Some(browser) = &browser {
+                cmd.env("BROWSER", browser);
+            }
+            for (key, value) in &env {
+                cmd.env(key, value);
+            }
+            for (key, value) in extra_env {
+                cmd.env(key, value);
+            }
+            if let Some(dir) = &openers {
+                prepend_path(&mut cmd, dir);
+            }
+            cmd
+        };
+        // What it offers.
+        let mut cmd = command(&[], &[]);
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let mut child = crate::process::spawn_agent(&mut cmd).map_err(|e| {
+            crate::executable::spawn_error(e, None, || crate::executable::binary_hint(&exe))
+        })?;
+        if let Some(stderr) = child.stderr.take() {
+            tokio::spawn(report_lines(stderr, on_progress.clone()));
+        }
+        let (client, mut incoming) = match (child.stdin.take(), child.stdout.take()) {
+            (Some(stdin), Some(stdout)) => {
+                let on_progress = on_progress.clone();
+                RpcClient::with_stdout_observer(
+                    stdin,
+                    stdout,
+                    Some(Box::new(move |line| {
+                        if let Some(url) = sign_in_url(line) {
+                            on_progress(SignInProgress::OpenBrowser(url));
+                        }
+                    })),
+                )
+            }
+            _ => {
+                shutdown_child(&mut child, self.kill_grace).await;
+                return Err(HarnessError::Protocol("agent child has no stdio".into()));
+            }
+        };
+        let mut params = initialize_params(self.spec.id);
+        // Terminal methods are offered only to a client that says it runs
+        // them: as the protocol now says it, and as older agents read it.
+        params["clientCapabilities"]["auth"] = json!({ "terminal": true });
+        params["clientCapabilities"]["_meta"]["terminal-auth"] = json!(true);
+        // A page it asks to have opened (`elicitation/create`, `url` mode).
+        params["clientCapabilities"]["elicitation"] = json!({ "url": {} });
+        let initialized = match tokio::time::timeout(self.handshake_timeout, client.request("initialize", params)).await {
+            Ok(Ok(initialized)) => initialized,
+            Ok(Err(error)) => {
+                client.close_stdin_for_teardown();
+                shutdown_child(&mut child, self.kill_grace).await;
+                return Err(error);
+            }
+            Err(_) => {
+                client.close_stdin_for_teardown();
+                shutdown_child(&mut child, self.kill_grace).await;
+                return Err(HarnessError::Protocol(format!("{display_name} didn't start its sign-in")));
+            }
+        };
+        let chosen = choose_auth_method(&initialized, method.as_deref());
+        let Some(chosen) = chosen else {
+            client.close_stdin_for_teardown();
+            shutdown_child(&mut child, self.kill_grace).await;
+            return Err(HarnessError::Protocol(format!("{display_name} offers no sign-in")));
+        };
+        // How it signs in through its own command, if it does: a terminal
+        // method, else, for an agent that says it signs in in a terminal
+        // (`agentCapabilities._meta["terminal-auth"]`), its own CLI with no
+        // ACP arguments (Factory Droid's `droid`, whose `/login` is there).
+        let terminal_method = choose_auth_method(&initialized, None)
+            .into_iter()
+            .chain(
+                initialized
+                    .get("authMethods")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|m| choose_auth_method(&json!({ "authMethods": [m] }), None)),
+            )
+            .find(|m| matches!(m, AuthMethod::Terminal { .. }));
+        let signs_in_in_terminal = initialized
+            .pointer("/agentCapabilities/_meta/terminal-auth")
+            .is_some_and(|v| v.as_bool() == Some(true) || v.is_object());
+        let own_cli = || -> Vec<String> {
+            // The launch less the registry's ACP arguments at its end.
+            let acp_args = self
+                .spec
+                .id
+                .registry()
+                .and_then(crate::acp_registry::record)
+                .map(|r| r.args)
+                .unwrap_or_default();
+            let keep = if args.ends_with(&acp_args) { args.len() - acp_args.len() } else { args.len() };
+            std::iter::once(exe.display().to_string()).chain(args[..keep].iter().cloned()).collect()
+        };
+        match chosen {
+            AuthMethod::Agent(id) => {
+                // ACP's own order: a session first, and `authenticate` only
+                // when it answers auth_required. Signed in already: done.
+                // Some agents start their sign-in there (Factory Droid mints
+                // its device code in that answer, and its `authenticate`
+                // then opens the page and waits for the pairing).
+                let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
+                let can_log_out = initialized.pointer("/agentCapabilities/auth/logout").is_some();
+                let pages = on_progress.clone();
+                let on_page = move |url: String| pages(SignInProgress::OpenBrowser(url));
+                let on_page: &(dyn Fn(String) + Send + Sync) = &on_page;
+                let mut verified: Result<(), HarnessError> = Ok(());
+                for round in 0..2 {
+                    let first = tokio::time::timeout(
+                        self.model_discovery_timeout * 3,
+                        request_draining_with(
+                            &client,
+                            &mut incoming,
+                            AccessMode::FullAccess,
+                            "session/new",
+                            json!({ "cwd": home, "mcpServers": [] }),
+                            Some(on_page),
+                        ),
+                    )
+                    .await;
+                    match first {
+                        Ok(Ok(_)) => {
+                            client.close_stdin_for_teardown();
+                            shutdown_child(&mut child, self.kill_grace).await;
+                            return Ok(());
+                        }
+                        // What it said (a device code to type in) is the
+                        // sign-in's to show.
+                        Ok(Err(error)) if still_signed_out(&error) => {
+                            for line in error.to_string().lines().filter(|l| !l.trim().is_empty()) {
+                                on_progress(SignInProgress::Output(line.trim().to_owned()));
+                            }
+                        }
+                        _ => {}
+                    }
+                    let flow = request_draining_with(
+                        &client,
+                        &mut incoming,
+                        AccessMode::FullAccess,
+                        "authenticate",
+                        json!({ "methodId": id }),
+                        Some(on_page),
+                    );
+                    let result = match tokio::time::timeout(SIGN_IN_TIMEOUT, flow).await {
+                        Ok(outcome) => outcome.map(|_| ()),
+                        Err(_) => Err(HarnessError::Protocol(format!(
+                            "{display_name} sign-in did not finish within {} minutes",
+                            SIGN_IN_TIMEOUT.as_secs() / 60
+                        ))),
+                    };
+                    // Signed in only if a session starts: some agents answer
+                    // `authenticate` at once and sign nothing in.
+                    verified = match result {
+                        Ok(()) => {
+                            let probe = request_draining_with(
+                                &client,
+                                &mut incoming,
+                                AccessMode::FullAccess,
+                                "session/new",
+                                json!({ "cwd": home, "mcpServers": [] }),
+                            Some(on_page),
+                            );
+                            match tokio::time::timeout(self.model_discovery_timeout * 3, probe).await {
+                                Ok(Err(error)) if still_signed_out(&error) => Err(error),
+                                // Started, or failed for another reason than
+                                // sign-in (its models, its network): signed in.
+                                _ => Ok(()),
+                            }
+                        }
+                        Err(error) => Err(error),
+                    };
+                    // Still signed out: credentials it holds and rejects
+                    // ("Authentication failed") keep some agents from starting
+                    // a new sign-in at all (Factory Droid mints no code then,
+                    // and its `authenticate` does nothing). Once, those go
+                    // (ACP's `logout`, offered as `auth.logout`), and the
+                    // sign-in starts over.
+                    let rejected = matches!(&verified, Err(error) if still_signed_out(error));
+                    if !(rejected && can_log_out && round == 0) {
+                        break;
+                    }
+                    let logout = request_draining_with(
+                        &client,
+                        &mut incoming,
+                        AccessMode::FullAccess,
+                        "logout",
+                        json!({}),
+                        Some(on_page),
+                    );
+                    if !matches!(tokio::time::timeout(SIGN_OUT_TIMEOUT, logout).await, Ok(Ok(_))) {
+                        break;
+                    }
+                }
+                client.close_stdin_for_teardown();
+                shutdown_child(&mut child, self.kill_grace).await;
+                match verified {
+                    Ok(()) => Ok(()),
+                    Err(error) if still_signed_out(&error) => match terminal_method {
+                        Some(method) => {
+                            self.terminal_sign_in(method, &exe, &args, &command, &on_progress).await
+                        }
+                        None if signs_in_in_terminal => {
+                            let line = own_cli().iter().map(|a| shell_quote(a)).collect::<Vec<_>>().join(" ");
+                            Err(HarnessError::Protocol(format!("{NEEDS_TERMINAL}{line}")))
+                        }
+                        None => Err(HarnessError::Protocol(format!(
+                            "{display_name} still isn't signed in: {error}"
+                        ))),
+                    },
+                    Err(error) => Err(error),
+                }
+            }
+            terminal @ AuthMethod::Terminal { .. } => {
+                client.close_stdin_for_teardown();
+                shutdown_child(&mut child, self.kill_grace).await;
+                self.terminal_sign_in(terminal, &exe, &args, &command, &on_progress).await
+            }
+        }
+    }
+
+    /// Whether a registry agent is signed in, asked without signing it in:
+    /// `initialize`, then a session (ACP's own test; one refused with
+    /// `auth_required` is signed out). Who it's signed in as, when it says
+    /// (an email or account in its `_meta`), and the ways it offers to
+    /// sign in. Errs when it can't tell (it didn't start, it timed out).
+    pub async fn registry_sign_in_state(&self) -> Result<RegistrySignIn, HarnessError> {
+        let (mut child, client, mut incoming, initialized) = self.start_registry().await?;
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
+        let session = tokio::time::timeout(
+            self.model_discovery_timeout * 3,
+            request_draining(
+                &client,
+                &mut incoming,
+                AccessMode::FullAccess,
+                "session/new",
+                json!({ "cwd": home, "mcpServers": [] }),
+            ),
+        )
+        .await;
+        client.close_stdin_for_teardown();
+        shutdown_child(&mut child, self.kill_grace).await;
+        let display_name = self.spec.display_name;
+        let signed_in = match session {
+            Ok(Ok(started)) => Some(started),
+            Ok(Err(error)) if still_signed_out(&error) => None,
+            Ok(Err(error)) => return Err(error),
+            Err(_) => {
+                return Err(HarnessError::Protocol(format!("{display_name} didn't say whether it's signed in")));
+            }
+        };
+        let account = signed_in
+            .as_ref()
+            .and_then(|started| account_in(started.get("_meta")))
+            .or_else(|| account_in(initialized.get("_meta")))
+            .or_else(|| account_in(initialized.pointer("/agentInfo/_meta")));
+        Ok(RegistrySignIn {
+            signed_in: signed_in.is_some(),
+            account,
+            can_sign_out: initialized.pointer("/agentCapabilities/auth/logout").is_some(),
+            methods: auth_methods(&initialized),
+        })
+    }
+
+    /// Signs a registry agent out (ACP's `logout`, where it offers one).
+    pub async fn sign_out_registry(&self) -> Result<(), HarnessError> {
+        let (mut child, client, mut incoming, initialized) = self.start_registry().await?;
+        let display_name = self.spec.display_name;
+        let outcome = if initialized.pointer("/agentCapabilities/auth/logout").is_none() {
+            Err(HarnessError::Protocol(format!("{display_name} doesn't offer signing out")))
+        } else {
+            let logout = request_draining(&client, &mut incoming, AccessMode::FullAccess, "logout", json!({}));
+            match tokio::time::timeout(SIGN_OUT_TIMEOUT, logout).await {
+                Ok(outcome) => outcome.map(|_| ()),
+                Err(_) => Err(HarnessError::Protocol(format!("{display_name} didn't finish signing out"))),
+            }
+        };
+        client.close_stdin_for_teardown();
+        shutdown_child(&mut child, self.kill_grace).await;
+        outcome
+    }
+
+    /// A registry agent started and initialized as a sign-in client
+    /// (terminal sign-ins offered), its output discarded.
+    async fn start_registry(&self) -> Result<(crate::process::Child, RpcClient, mpsc::Receiver<Incoming>, Value), HarnessError> {
+        let display_name = self.spec.display_name;
+        let (exe, args) = self.resolve_program(false).await?;
+        let mut cmd = Command::new(&exe);
+        cmd.args(&args);
+        crate::compose_child_path(&mut cmd, &exe);
+        if let Some(home) = std::env::var_os("HOME") {
+            cmd.current_dir(home);
+        }
+        self.registry_environment(&mut cmd);
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        let mut child = crate::process::spawn_agent(&mut cmd).map_err(|e| {
+            crate::executable::spawn_error(e, None, || crate::executable::binary_hint(&exe))
+        })?;
+        let (client, incoming) = match (child.stdin.take(), child.stdout.take()) {
+            (Some(stdin), Some(stdout)) => RpcClient::new(stdin, stdout),
+            _ => {
+                shutdown_child(&mut child, self.kill_grace).await;
+                return Err(HarnessError::Protocol("agent child has no stdio".into()));
+            }
+        };
+        let mut params = initialize_params(self.spec.id);
+        params["clientCapabilities"]["auth"] = json!({ "terminal": true });
+        params["clientCapabilities"]["_meta"]["terminal-auth"] = json!(true);
+        match tokio::time::timeout(self.handshake_timeout, client.request("initialize", params)).await {
+            Ok(Ok(initialized)) => Ok((child, client, incoming, initialized)),
+            Ok(Err(error)) => {
+                client.close_stdin_for_teardown();
+                shutdown_child(&mut child, self.kill_grace).await;
+                Err(error)
+            }
+            Err(_) => {
+                client.close_stdin_for_teardown();
+                shutdown_child(&mut child, self.kill_grace).await;
+                Err(HarnessError::Protocol(format!("{display_name} didn't start")))
+            }
+        }
+    }
+
+    /// A terminal method run headless: a login that only needs the browser
+    /// finishes; one that stops for typed input meets the end of its input
+    /// and fails, handed to a terminal with its command ([`NEEDS_TERMINAL`]).
+    async fn terminal_sign_in(
+        &self,
+        method: AuthMethod,
+        exe: &Path,
+        args: &[String],
+        command: &(dyn Fn(&[String], &[(String, String)]) -> Command + Sync),
+        on_progress: &std::sync::Arc<dyn Fn(SignInProgress) + Send + Sync>,
+    ) -> Result<(), HarnessError> {
+        let display_name = self.spec.display_name;
+        let AuthMethod::Terminal { command: own, args: extra, env: extra_env } = method else {
+            return Err(HarnessError::Protocol("not a terminal sign-in".into()));
+        };
+        // Its own command (the older `_meta` form): that program with these
+        // arguments alone; a bare name is the agent's (its install) or on
+        // PATH. Else the agent's launch with these arguments after it.
+        let (mut cmd, line): (Command, Vec<String>) = match own {
+            Some(program) => {
+                let path = PathBuf::from(&program);
+                let resolved = if path.is_absolute() {
+                    path
+                } else if exe.file_name().is_some_and(|n| n == path.as_os_str()) {
+                    exe.to_path_buf()
+                } else {
+                    find_on_paths(&program, Vec::new()).unwrap_or(path)
+                };
+                let mut cmd = command(&[], &extra_env);
+                let mut replaced = Command::new(&resolved);
+                replaced.args(&extra);
+                crate::compose_child_path(&mut replaced, &resolved);
+                if let Some(home) = std::env::var_os("HOME") {
+                    replaced.current_dir(home);
+                }
+                // (The environment the agent's own launch gets, kept.)
+                self.registry_environment(&mut replaced);
+                for (key, value) in cmd.as_std().get_envs() {
+                    if let Some(value) = value {
+                        replaced.env(key, value);
+                    }
+                }
+                cmd = replaced;
+                let line = std::iter::once(resolved.display().to_string()).chain(extra.iter().cloned()).collect();
+                (cmd, line)
+            }
+            None => {
+                let cmd = command(&extra, &extra_env);
+                let line = std::iter::once(exe.display().to_string())
+                    .chain(args.iter().cloned())
+                    .chain(extra.iter().cloned())
+                    .collect();
+                (cmd, line)
+            }
+        };
+        cmd.env("TERM", "dumb")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let mut login = crate::process::spawn_agent(&mut cmd).map_err(|e| {
+            crate::executable::spawn_error(e, None, || crate::executable::binary_hint(exe))
+        })?;
+        let mut readers = Vec::new();
+        if let Some(out) = login.stdout.take() {
+            readers.push(tokio::spawn(report_lines(out, on_progress.clone())));
+        }
+        if let Some(err) = login.stderr.take() {
+            readers.push(tokio::spawn(report_lines(err, on_progress.clone())));
+        }
+        let status = match tokio::time::timeout(SIGN_IN_TIMEOUT, login.wait()).await {
+            Ok(status) => status?,
+            Err(_) => {
+                shutdown_child(&mut login, self.kill_grace).await;
+                return Err(HarnessError::Protocol(format!(
+                    "{display_name} sign-in did not finish within {} minutes",
+                    SIGN_IN_TIMEOUT.as_secs() / 60
+                )));
+            }
+        };
+        for reader in readers {
+            let _ = reader.await;
+        }
+        if status.success() {
+            return Ok(());
+        }
+        let line = line.iter().map(|a| shell_quote(a)).collect::<Vec<_>>().join(" ");
+        Err(HarnessError::Protocol(format!("{NEEDS_TERMINAL}{line}")))
     }
 
     /// Use a fixed agent binary instead of PATH/known-location resolution.
@@ -1786,6 +2652,10 @@ impl AcpHarness {
 
     fn resolve_launch(&self) -> Result<Launch, HarnessError> {
         let spec_args: Vec<String> = self.spec.args.iter().map(|a| a.to_string()).collect();
+        if let (HarnessId::Registry(agent), None) = (self.spec.id, &self.executable) {
+            let (program, args, _env) = crate::acp_registry::launch(agent)?;
+            return Ok(Launch::Program(program, args));
+        }
         if let Some(p) = &self.executable {
             return crate::executable::validate_native_override(p)
                 .map(|program| Launch::Program(program, spec_args));
@@ -1908,6 +2778,17 @@ impl AcpHarness {
         }
     }
 
+    /// A registry agent's environment, as its registry entry gives it.
+    fn registry_environment(&self, cmd: &mut Command) {
+        if let (HarnessId::Registry(agent), None) = (self.spec.id, &self.executable)
+            && let Ok((_, _, env)) = crate::acp_registry::launch(agent)
+        {
+            for (key, value) in env {
+                cmd.env(key, value);
+            }
+        }
+    }
+
     fn adapter_scratch(&self) -> Result<Option<ScratchDir>, HarnessError> {
         Ok(matches!(self.resolve_launch()?, Launch::Archive { .. })
             .then(|| ScratchDir::new(self.spec.executable))
@@ -1961,6 +2842,7 @@ impl AcpHarness {
         if let Some(cwd) = cwd.filter(|c| !c.is_empty()) {
             cmd.current_dir(cwd);
         }
+        self.registry_environment(&mut cmd);
         if self.spec.id == HarnessId::Antigravity {
             cmd.env("GEMINI_HOME", antigravity_paths::home()?);
             match noop_browser() {
@@ -1986,7 +2868,7 @@ impl AcpHarness {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        let child = cmd.spawn().map_err(|e| {
+        let child = crate::process::spawn_agent(&mut cmd).map_err(|e| {
             let cwd = cwd.filter(|c| !c.is_empty()).map(std::path::Path::new);
             crate::executable::spawn_error(e, cwd, || crate::executable::binary_hint(&exe))
         })?;
@@ -2128,6 +3010,9 @@ impl AcpHarness {
                 .request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
                 .await?;
             let mut models = models_from_session(&session, &(self.spec.models)());
+            if self.spec.id == HarnessId::Hermes {
+                hermes_names::fold_context_variants(&mut models);
+            }
             // Prompt-convention modes (Claude Ultrathink) extend any real
             // ladder — never an effort-less model's empty one.
             for model in &mut models {
@@ -2149,7 +3034,36 @@ impl AcpHarness {
         let result = tokio::time::timeout(self.model_discovery_timeout, discovery).await;
         drain.abort();
         client.close_stdin_for_teardown();
-        child.shutdown(self.kill_grace).await;
+        // Hermes's names come from a file, read on a blocking thread while
+        // the agent shuts down: neither waits on the other, and no async
+        // worker is held by file reads.
+        let result = match result {
+            Ok(Ok(models)) if self.spec.id == HarnessId::Hermes => {
+                // (Named within a few seconds, or kept as they are: a slow
+                // disk never holds up the model list.)
+                let unnamed = models.clone();
+                let naming = tokio::task::spawn_blocking(move || {
+                    let mut models = models;
+                    hermes_names::name_models(&mut models);
+                    models
+                });
+                child.shutdown(self.kill_grace).await;
+                match tokio::time::timeout(HERMES_NAMING_WAIT, naming).await {
+                    Ok(Ok(models)) => Ok(Ok(models)),
+                    Ok(Err(error)) => Ok(Err(HarnessError::Protocol(format!(
+                        "naming Hermes models failed: {error}"
+                    )))),
+                    Err(_) => {
+                        tracing::debug!("naming Hermes models took too long; models keep their ids");
+                        Ok(Ok(unnamed))
+                    }
+                }
+            }
+            result => {
+                child.shutdown(self.kill_grace).await;
+                result
+            }
+        };
         match result {
             Ok(inner) => inner,
             Err(_) => {
@@ -2196,6 +3110,56 @@ fn reasoning_from_value(value: &str) -> Option<ReasoningLevel> {
 /// unmatched models keep fast mode etc.; the catalog only enriches matched
 /// ids with label/description/per-model ladders.
 fn models_from_session(session_response: &Value, catalog: &[Model]) -> Vec<Model> {
+    let mut models = models_from_session_wire(session_response, catalog);
+    for model in &mut models {
+        split_provider_label(model);
+    }
+    models
+}
+
+/// A model an agent names `<provider>:<model>` and labels
+/// `<Provider> · <model>` (Hermes: `anthropic:claude-fable-5.1`, "Anthropic ·
+/// claude-fable-5.1"): its label is the model, and its provider rides on
+/// `provider`, named as people say it (`openai-codex` → Codex, as for Pi and
+/// OpenCode), else as the agent wrote it. The picker shows it beside the
+/// name, like every agent that reaches models through several providers.
+fn split_provider_label(model: &mut Model) {
+    if model.provider.is_some() {
+        return;
+    }
+    let Some((pid, _)) = model.id.split_once(':') else {
+        return;
+    };
+    let Some((written, name)) = model.label.split_once(" \u{b7} ") else {
+        return;
+    };
+    let (pid, written, name) = (pid.trim(), written.trim(), name.trim());
+    if pid.is_empty() || written.is_empty() || name.is_empty() {
+        return;
+    }
+    let known = crate::pi::provider_name(pid);
+    // (A name the map only spelled out from the id reads worse than the
+    // agent's own: keep the agent's then.)
+    let spelled = pid
+        .split(['-', '_'])
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let mut c = w.chars();
+            c.next()
+                .map(|f| f.to_uppercase().chain(c).collect::<String>())
+                .unwrap_or_default()
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let provider_name = if known == spelled { written.to_owned() } else { known };
+    model.label = name.to_owned();
+    model.provider = Some(zeron_proto::ModelProvider {
+        id: pid.to_owned(),
+        name: provider_name,
+    });
+}
+
+fn models_from_session_wire(session_response: &Value, catalog: &[Model]) -> Vec<Model> {
     let config_options = session_response
         .get("configOptions")
         .and_then(Value::as_array)
@@ -2244,12 +3208,14 @@ fn models_from_session(session_response: &Value, catalog: &[Model]) -> Vec<Model
         // The wire name wins for real ids; an ALIAS row's terse wire name
         // ("Opus") loses to the curated family label/description.
         Model {
+            default: false,
             id: id.to_owned(),
             label: aliased
                 .map(|m| m.label.clone())
                 .or_else(|| name.map(str::to_owned))
                 .or_else(|| known.map(|m| m.label.clone()))
                 .unwrap_or_else(|| id.to_owned()),
+            provider: None,
             description: aliased
                 .and_then(|m| m.description.clone())
                 .or_else(|| description.map(str::to_owned))
@@ -2443,6 +3409,7 @@ impl Harness for AcpHarness {
     /// the session mode chosen at launch, so a new mode gets a new agent.
     fn reconfigures_in_place(&self, live: &RunRequest, next: &RunRequest) -> bool {
         live.cwd == next.cwd
+            && self.access_for(next).is_some()
             && self.access_for(live) == self.access_for(next)
             && (next.model.is_some() || live.model.is_none())
             && (next.reasoning.is_some() || live.reasoning.is_none())
@@ -2478,6 +3445,9 @@ impl Harness for AcpHarness {
         if let Some(p) = &self.executable {
             return crate::executable::validate_native_override(p).is_ok();
         }
+        if let HarnessId::Registry(agent) = self.spec.id {
+            return crate::acp_registry::installed(agent);
+        }
         if let Some(p) = std::env::var_os(self.spec.env_override)
             && !p.is_empty()
         {
@@ -2494,6 +3464,9 @@ impl Harness for AcpHarness {
     }
 
     fn executable_path(&self) -> Option<PathBuf> {
+        if let (HarnessId::Registry(agent), None) = (self.spec.id, &self.executable) {
+            return crate::acp_registry::record(agent).map(|r| r.program);
+        }
         if self.spec.id == HarnessId::Antigravity {
             return match self.resolve_launch().ok()? {
                 Launch::Program(program, _) => Some(program),
@@ -2518,6 +3491,8 @@ impl Harness for AcpHarness {
     /// catalog as fallback when they advertise nothing or probing fails.
     fn model_context(&self) -> Result<Option<crate::ModelContext>, HarnessError> {
         let binary = match self.resolve_launch()? {
+            // (A registry agent's own entry, not the Node.js that runs it.)
+            Launch::Program(_, _) if let Some(path) = self.executable_path().filter(|_| self.spec.id.registry().is_some()) => path,
             Launch::Program(path, _) => path,
             Launch::Managed { pin, bin_name, .. } => {
                 crate::adapter_install::installed_entry(&pin, bin_name)
@@ -2641,7 +3616,87 @@ impl Harness for AcpHarness {
         request: RunRequest,
         controls: RunControls,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
-        let pi_context = if self.spec.id == HarnessId::Pi {
+        self.run_spawned(request, controls, None).await
+    }
+
+    /// An ACP agent asks no model anything until `session/prompt`: launched
+    /// early, its process's own startup is done by the first message (the
+    /// handshake, `initialize` and `session/new`, stays the run's: an agent's
+    /// sign-in prompt belongs to a run the person sees).
+    fn prewarms(&self) -> bool {
+        // A warm Pi process would start without the per-run context bridge
+        // (its directory reaches the adapter only through the spawn's
+        // environment), so the legacy Pi adapter always starts per run.
+        self.spec.id != HarnessId::Pi
+    }
+
+    async fn prewarm(&self, key: &str, request: RunRequest) -> Result<(), HarnessError> {
+        self.discard_warm(key).await;
+        // (Never an install on the way: a warm start only uses what's there.)
+        let spawned = self
+            .spawn_agent(Some(&request.cwd), false, &[], request.mcp.as_ref(), &request.env)
+            .await?;
+        let warm = WarmAgent {
+            cwd: request.cwd.clone(),
+            mcp: request.mcp.clone(),
+            env: request.env.clone(),
+            spawned,
+        };
+        if let Some(old) = lock_warm(&self.warm).insert(key.to_owned(), warm) {
+            spawn_retire(old, self.kill_grace);
+        }
+        Ok(())
+    }
+
+    async fn run_warm(
+        &self,
+        key: &str,
+        request: RunRequest,
+        controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        let mut warm = lock_warm(&self.warm).remove(key);
+        let alive = warm
+            .as_mut()
+            .is_some_and(|w| matches!(w.spawned.1.try_wait(), Ok(None)));
+        let spawned = match warm {
+            Some(w) if alive && w.cwd == request.cwd && w.mcp == request.mcp && w.env == request.env => {
+                Some(w.spawned)
+            }
+            Some(w) => {
+                tracing::info!(target: "zeron_harness::acp", key, "warm start not used; starting afresh");
+                spawn_retire(w, self.kill_grace);
+                None
+            }
+            None => None,
+        };
+        self.run_spawned(request, controls, spawned).await
+    }
+
+    async fn discard_warm(&self, key: &str) {
+        let warm = lock_warm(&self.warm).remove(key);
+        if let Some(warm) = warm {
+            retire_warm(warm, self.kill_grace).await;
+        }
+    }
+}
+
+impl AcpHarness {
+    async fn run_spawned(
+        &self,
+        request: RunRequest,
+        controls: RunControls,
+        spawned: Option<Spawned>,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        let access = self.access_for(&request).ok_or_else(|| {
+            HarnessError::Protocol(format!(
+                "{} cannot run in Auto or a stricter access mode. Choose another agent or explicitly select Full access.",
+                self.spec.display_name
+            ))
+        })?;
+        // Pi's context bridge is per run and reaches the adapter through the
+        // spawn's environment; Pi never prewarms (see `prewarms`), so a run
+        // with a bridge always spawns here.
+        let pi_context = if self.spec.id == HarnessId::Pi && spawned.is_none() {
             match pi_context::Bridge::prepare(self.pi_context_directory.as_deref()) {
                 Ok(bridge) => Some(bridge),
                 Err(error) => {
@@ -2652,16 +3707,20 @@ impl Harness for AcpHarness {
         } else {
             None
         };
-        let (scratch, mut child, stderr_tail, sign_in_prompted) = self
-            .spawn_agent_with_context(
-                Some(&request.cwd),
-                true,
-                &[],
-                request.mcp.as_ref(),
-                pi_context.as_ref(),
-                &request.env,
-            )
-            .await?;
+        let (scratch, mut child, stderr_tail, sign_in_prompted) = match spawned {
+            Some(spawned) => spawned,
+            None => {
+                self.spawn_agent_with_context(
+                    Some(&request.cwd),
+                    true,
+                    &[],
+                    request.mcp.as_ref(),
+                    pi_context.as_ref(),
+                    &request.env,
+                )
+                .await?
+            }
+        };
         let stdin = child
             .stdin
             .take()
@@ -2712,7 +3771,7 @@ impl Harness for AcpHarness {
             incoming,
             event_tx,
             controls,
-            access: self.access_for(&request),
+            access,
             request,
             harness: self.spec.id,
             agent_name: self.spec.display_name,
@@ -2869,19 +3928,49 @@ fn cancel_params(harness: HarnessId, session_id: &str) -> Value {
 /// server as name/command/args plus `[{name, value}]` env pairs. Empty when
 /// the host injected nothing — the user's own servers come from the agent's
 /// config, never from here.
+#[cfg(test)]
 fn acp_mcp_servers(mcp: Option<&zeron_proto::McpServer>) -> Vec<Value> {
+    acp_session_mcp_servers(mcp, &[], false)
+}
+
+/// Whether the agent takes HTTP MCP servers in `session/new`
+/// (`agentCapabilities.mcpCapabilities.http`).
+fn takes_http_mcp(init: &Value) -> bool {
+    init.pointer("/agentCapabilities/mcpCapabilities/http")
+        .and_then(Value::as_bool)
+        == Some(true)
+}
+
+/// [`acp_mcp_servers`] plus the plugins' native servers
+/// ([`RunRequest::extra_mcp`]), Zeron's own first. With `http` (the agent
+/// takes HTTP servers), Zeron's own is the engine's endpoint
+/// (`{type: "http", name, url, headers: [{name, value}]}`) and no process
+/// starts; otherwise its stdio command — the engine's `mcp-proxy`.
+fn acp_session_mcp_servers(
+    mcp: Option<&zeron_proto::McpServer>,
+    extras: &[zeron_proto::McpServer],
+    http: bool,
+) -> Vec<Value> {
+    let pairs = |map: &std::collections::BTreeMap<String, String>| {
+        map.iter()
+            .map(|(name, value)| json!({ "name": name, "value": value }))
+            .collect::<Vec<_>>()
+    };
     mcp.into_iter()
-        .map(|mcp| {
-            json!({
+        .chain(extras)
+        .map(|mcp| match mcp.http.as_ref().filter(|_| http) {
+            Some(endpoint) => json!({
+                "type": "http",
+                "name": mcp.name,
+                "url": endpoint.url,
+                "headers": pairs(&endpoint.headers),
+            }),
+            None => json!({
                 "name": mcp.name,
                 "command": mcp.command,
                 "args": mcp.args,
-                "env": mcp
-                    .env
-                    .iter()
-                    .map(|(name, value)| json!({ "name": name, "value": value }))
-                    .collect::<Vec<_>>(),
-            })
+                "env": pairs(&mcp.env),
+            }),
         })
         .collect()
 }
@@ -2964,14 +4053,24 @@ fn strip_trailing_parenthetical(name: &str) -> &str {
 /// variants in either hint spelling. Exact match first (with the 1M compose
 /// when the run selects the 1M window), then a family-token fallback that
 /// prefers a variant matching the requested context window.
-fn pick_model_value(requested: &str, available: &[&str], context_1m: bool) -> Option<String> {
-    if context_1m {
-        for composed in [format!("{requested}[1m]"), format!("{requested}-1m")] {
+fn pick_model_value(requested: &str, available: &[&str], window: Option<&str>) -> Option<String> {
+    // The chosen window's variant when the agent lists one: `<model>[1m]` /
+    // `<model>-1m` (Claude), `<model>-900k` (Hermes's Codex variants). The
+    // default window has none, and runs the model itself.
+    if let Some(window) = window
+        .map(str::to_ascii_lowercase)
+        .filter(|w| !w.is_empty())
+    {
+        for composed in [
+            format!("{requested}[{window}]"),
+            format!("{requested}-{window}"),
+        ] {
             if available.contains(&composed.as_str()) {
                 return Some(composed);
             }
         }
     }
+    let context_1m = window.is_some_and(|w| w.eq_ignore_ascii_case("1m"));
     if available.contains(&requested) {
         return Some(requested.to_owned());
     }
@@ -3072,11 +4171,8 @@ fn validate_config_model_selection(
         .iter()
         .filter_map(|choice| choice.get("value").and_then(Value::as_str))
         .collect();
-    let context_1m = model_options
-        .get("contextWindow")
-        .and_then(Value::as_str)
-        .is_some_and(|window| window.eq_ignore_ascii_case("1m"));
-    if pick_model_value(requested, &available, context_1m).is_some() {
+    let window = model_options.get("contextWindow").and_then(Value::as_str);
+    if pick_model_value(requested, &available, window).is_some() {
         return Ok(());
     }
     Err(HarnessError::Protocol(format!(
@@ -3142,10 +4238,7 @@ fn config_option_sets(
     else {
         return Vec::new();
     };
-    let context_1m = model_options
-        .get("contextWindow")
-        .and_then(Value::as_str)
-        .is_some_and(|w| w.eq_ignore_ascii_case("1m"));
+    let window = model_options.get("contextWindow").and_then(Value::as_str);
     let mut sets = Vec::new();
     for option in options {
         let Some(config_id) = option.get("id").and_then(Value::as_str) else {
@@ -3165,7 +4258,7 @@ fn config_option_sets(
 
         let wanted: Option<Value> = match (kind, category) {
             ("select", Some("model")) => model
-                .and_then(|m| pick_model_value(m, &available, context_1m))
+                .and_then(|m| pick_model_value(m, &available, window))
                 .map(Value::String),
             // Full access: unattended parity with the retired custom
             // adapters (claude bypassPermissions / codex approvalPolicy
@@ -3773,7 +4866,11 @@ async fn open_session(
 ) -> Result<(String, Value), HarnessError> {
     let params = json!({
         "cwd": request.cwd,
-        "mcpServers": acp_mcp_servers(request.mcp.as_ref()),
+        "mcpServers": acp_session_mcp_servers(
+            request.mcp.as_ref(),
+            &request.extra_mcp,
+            takes_http_mcp(init),
+        ),
     });
     if let Some(resume) = &request.resume {
         let method = restore_method(init, harness);
@@ -3964,9 +5061,11 @@ fn group_effort_variants(models: Vec<Model>) -> Vec<Model> {
             };
             let first = models.iter().find(|m| m.id == *first_id)?;
             Some(Model {
+                default: false,
                 id: group.id.clone(),
                 label: group.label.to_owned(),
                 // variant descriptions only restate their thinking level
+                provider: first.provider.clone(),
                 description: None,
                 reasoning_levels: group.variants.iter().map(|(level, _)| *level).collect(),
                 options: first.options.clone(),
@@ -4042,6 +5141,42 @@ async fn request_draining(
     method: &'static str,
     params: Value,
 ) -> Result<Value, HarnessError> {
+    request_draining_with(client, incoming, access, method, params, None).await
+}
+
+/// A sign-in's page an agent asks for (ACP's `elicitation/create`, its `url`
+/// mode): a web page, reported to `on_page` and accepted (the person asked
+/// to sign in; the page is the app's to open, as any sign-in page); anything
+/// else declined.
+fn answer_elicitation(client: &RpcClient, id: &Value, params: &Value, on_page: &(dyn Fn(String) + Send + Sync)) {
+    let url = params
+        .get("url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|u| u.starts_with("https://") && u.len() <= 4096 && !u.chars().any(char::is_whitespace));
+    let known = params
+        .get("elicitationId")
+        .and_then(Value::as_str)
+        .is_some_and(|e| !e.trim().is_empty() && e.len() <= 128);
+    match url {
+        Some(url) if known && params.get("mode").and_then(Value::as_str) == Some("url") => {
+            on_page(url.to_owned());
+            client.respond(id, json!({ "action": "accept" }));
+        }
+        _ => client.respond(id, json!({ "action": "decline" })),
+    }
+}
+
+/// [`request_draining`], answering the agent's page requests
+/// (`elicitation/create`) with `on_page` when given.
+async fn request_draining_with(
+    client: &RpcClient,
+    incoming: &mut mpsc::Receiver<Incoming>,
+    access: AccessMode,
+    method: &'static str,
+    params: Value,
+    on_page: Option<&(dyn Fn(String) + Send + Sync)>,
+) -> Result<Value, HarnessError> {
     let loading_session = matches!(method, "session/new" | "session/load" | "session/resume");
     let requested_session = params
         .get("sessionId")
@@ -4049,6 +5184,11 @@ async fn request_draining(
         .map(str::to_owned);
     let mut metadata = VecDeque::new();
     let mut handle_incoming = |inc| match inc {
+        Incoming::Request { id, method, params } if method == "elicitation/create" && on_page.is_some() => {
+            if let Some(on_page) = on_page {
+                answer_elicitation(client, &id, &params, on_page);
+            }
+        }
         Incoming::Request { id, method, params } => {
             if method == "session/request_permission"
                 && params.get("sessionId").and_then(Value::as_str) != requested_session.as_deref()
@@ -6909,6 +8049,44 @@ mod tests {
         );
     }
 
+    /// Hermes names a model `<provider>:<model>` and labels it `<Provider> ·
+    /// <model>`: the picker gets the model as its name and the provider
+    /// apart, named as people say it; a provider the map doesn't know keeps
+    /// the agent's own wording. A label without the shape stays as it is.
+    #[test]
+    fn a_provider_glued_to_a_models_label_rides_apart() {
+        let response = json!({
+            "sessionId": "s-1",
+            "configOptions": [
+                {
+                    "id": "model",
+                    "category": "model",
+                    "type": "select",
+                    "currentValue": "anthropic:claude-fable-5.1",
+                    "options": [
+                        { "value": "anthropic:claude-fable-5.1", "name": "Anthropic \u{b7} claude-fable-5.1" },
+                        { "value": "openai-codex:gpt-6-luna", "name": "ChatGPT or Codex Subscription \u{b7} gpt-6-luna" },
+                        { "value": "nous-portal:hermes-4-405b", "name": "Nous Portal Plus \u{b7} hermes-4-405b" },
+                        { "value": "local-model", "name": "Local Model" },
+                    ],
+                },
+            ],
+        });
+        let models = models_from_session(&response, &[]);
+        let row = |id: &str| models.iter().find(|m| m.id == id).unwrap_or_else(|| panic!("{id}"));
+        let fable = row("anthropic:claude-fable-5.1");
+        assert_eq!(fable.label, "claude-fable-5.1");
+        assert_eq!(fable.provider.as_ref().map(|p| (p.id.as_str(), p.name.as_str())), Some(("anthropic", "Anthropic")));
+        let luna = row("openai-codex:gpt-6-luna");
+        assert_eq!(luna.label, "gpt-6-luna");
+        assert_eq!(luna.provider.as_ref().map(|p| p.name.as_str()), Some("Codex"));
+        let nous = row("nous-portal:hermes-4-405b");
+        assert_eq!(nous.provider.as_ref().map(|p| p.name.as_str()), Some("Nous Portal Plus"));
+        let plain = row("local-model");
+        assert_eq!(plain.label, "Local Model");
+        assert!(plain.provider.is_none());
+    }
+
     #[test]
     fn model_1m_variants_collapse_into_a_context_window_trait() {
         let response = json!({
@@ -7009,7 +8187,7 @@ mod tests {
         let models = models_from_session(&response, &crate::claude::catalog::static_models());
         assert_eq!(
             models.iter().map(|m| m.label.as_str()).collect::<Vec<_>>(),
-            vec!["Opus 5.5", "Fable 5.1", "Sonnet 5", "Haiku 4.5"]
+            vec!["Opus 5.5", "Fable 5.2", "Sonnet 5.5", "Haiku 5.5"]
         );
         // The alias rows carry the catalog's per-model ladders.
         assert!(
@@ -7017,7 +8195,8 @@ mod tests {
                 .reasoning_levels
                 .contains(&ReasoningLevel::Ultracode)
         );
-        assert!(models[3].reasoning_levels.is_empty());
+        // Haiku 5.5, unlike Haiku 4.5, takes an effort.
+        assert!(models[3].reasoning_levels.contains(&ReasoningLevel::XHigh));
         // Versioned ids never fuzzy-match: a foreign id passes through.
         let foreign = json!({
             "sessionId": "s-1",
@@ -7427,6 +8606,7 @@ mod mcp_injection_tests {
             env: [("ZERON_IPC_PORT".to_owned(), "27654".to_owned())]
                 .into_iter()
                 .collect(),
+            http: None,
         };
         let servers = acp_mcp_servers(Some(&mcp));
         assert_eq!(
@@ -7438,5 +8618,64 @@ mod mcp_injection_tests {
                 "env": [{ "name": "ZERON_IPC_PORT", "value": "27654" }],
             })]
         );
+    }
+    #[test]
+    fn acp_session_mcp_servers_list_plugin_servers_after_zeron() {
+        let zeron = zeron_proto::McpServer {
+            name: "zeron".into(),
+            command: "/opt/zeron/zeron".into(),
+            args: vec!["mcp".into()],
+            env: Default::default(),
+            http: None,
+        };
+        let extra = zeron_proto::McpServer {
+            name: "plugin-focus".into(),
+            command: "/data/plugins/.loaded/focus/0123/bin/server".into(),
+            args: vec![],
+            env: [("FOCUS".to_owned(), "1".to_owned())].into_iter().collect(),
+            http: None,
+        };
+        let servers = acp_session_mcp_servers(Some(&zeron), std::slice::from_ref(&extra), false);
+        assert_eq!(servers.len(), 2);
+        assert_eq!(servers[0]["name"], "zeron");
+        assert_eq!(
+            servers[1],
+            json!({
+                "name": "plugin-focus",
+                "command": "/data/plugins/.loaded/focus/0123/bin/server",
+                "args": [],
+                "env": [{ "name": "FOCUS", "value": "1" }],
+            })
+        );
+        assert_eq!(acp_session_mcp_servers(None, &[extra], false).len(), 1);
+    }
+
+    /// An agent that takes HTTP servers gets the engine's endpoint for
+    /// Zeron's own (no process); one that doesn't gets the stdio proxy.
+    #[test]
+    fn zeron_s_server_is_http_only_where_the_agent_takes_it() {
+        let zeron = zeron_proto::McpServer {
+            name: "zeron".into(),
+            command: "/opt/zeron/zeron-engine".into(),
+            args: vec!["mcp-proxy".into()],
+            env: [("ZERON_MCP_TOKEN".to_owned(), "t".to_owned())].into_iter().collect(),
+            http: Some(zeron_proto::McpHttp {
+                url: "http://127.0.0.1:4321/mcp".into(),
+                headers: [("Authorization".to_owned(), "Bearer t".to_owned())]
+                    .into_iter()
+                    .collect(),
+            }),
+        };
+        let http = acp_session_mcp_servers(Some(&zeron), &[], true);
+        assert_eq!(http[0]["type"], "http");
+        assert_eq!(http[0]["url"], "http://127.0.0.1:4321/mcp");
+        assert_eq!(http[0]["headers"], json!([{ "name": "Authorization", "value": "Bearer t" }]));
+        let stdio = acp_session_mcp_servers(Some(&zeron), &[], false);
+        assert_eq!(stdio[0]["command"], "/opt/zeron/zeron-engine");
+        assert_eq!(stdio[0]["args"], json!(["mcp-proxy"]));
+        assert!(stdio[0].get("type").is_none());
+        let init = json!({ "agentCapabilities": { "mcpCapabilities": { "http": true } } });
+        assert!(takes_http_mcp(&init));
+        assert!(!takes_http_mcp(&json!({ "agentCapabilities": {} })));
     }
 }
