@@ -26,6 +26,8 @@ zgx-run = { git = "https://github.com/zeronsh/zgx", rev = "72036e0f9f52f0042011c
 image = { version = "0.25.10", default-features = false, features = ["webp", "ico"] }
 ureq = { version = "2", features = ["json"] }
 png = "0.18"
+# PDF previews render in a child process of this binary (src/pdf/).
+hayro = "0.10"
 fontdb = "0.23"
 ttf-parser = "0.25"
 mermaid-rs-renderer = { version = "=0.3.1", default-features = false }
