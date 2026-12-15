@@ -23,6 +23,8 @@ local function state(): any
 end
 ui.command { id = "state.visit", title = "Visit", run = route.statistics }
 ui.command { id = "state.leave", title = "Leave", run = route.back }
+ui.command { id = "state.settings", title = "Open settings", run = function() route.settings("general") end }
+ui.command { id = "state.settings_back", title = "Return from settings", run = route.leave_settings }
 ui.command { id = "state.load", title = "Load", run = function() state().load() end }
 ui.command { id = "state.refresh", title = "Refresh", run = function() state().refresh() end }
 ui.command { id = "state.reinitialize", title = "Reinitialize statistics module", run = function()
@@ -42,7 +44,8 @@ ui.command { id = "state.reject", title = "Reject", run = function()
 	if p then p.fail({ message = "fixture error" }) end
 end }
 return ui.presence(function(): string
-	return route.current:get().name
+	-- Like the shell, retain the chat page underneath Settings.
+	return route.chat:get().name
 end, function(kind: string): Node
 	if kind == "statistics" then
 		return require("@app/screens/statistics").Page()

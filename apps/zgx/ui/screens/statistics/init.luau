@@ -3,6 +3,7 @@ local ds = require("@ds")
 local model = require("@app/screens/statistics/model")
 local state = require("@app/screens/statistics/state")
 local charts = require("@app/screens/statistics/charts")
+local route = require("@app/screens/shell/route")
 local M = {}
 
 local function t(key: string, args: any?): string
@@ -186,10 +187,12 @@ local function ranking(kind: string): Node
 end
 
 function M.Page(): Node
-	-- This owner is recreated on each visit, even when require reuses this
-	-- module. load() keeps visits within the snapshot's cache lifetime free.
+	-- Settings keeps this page mounted underneath it. Observe the current
+	-- route here so returning checks the cache without replacing this owner.
 	ui.effect(function()
-		state.load()
+		if route.current:get().name == "statistics" then
+			state.load()
+		end
 	end)
 	local function ready(): boolean
 		return state.snapshot:get() ~= nil and (totals().sessions or 0) > 0
