@@ -17,7 +17,12 @@ use std::{
 const MAX_WORKERS: usize = 2;
 type Reply<T> = oneshot::Sender<Result<T, String>>;
 type Page = (Raster, Reply<Arc<RenderImage>>);
-type Token = Arc<AtomicBool>;
+#[derive(Default)]
+struct WorkerState {
+    cancelled: AtomicBool,
+    evicted: AtomicBool,
+}
+type Token = Arc<WorkerState>;
 
 struct Live {
     token: Token,
@@ -55,7 +60,7 @@ pub(super) fn command() -> io::Result<Command> {
 
 impl Worker {
     pub fn start(mut cmd: Command, bytes: Vec<u8>) -> io::Result<(Self, Response<Vec<f64>>)> {
-        let token = Arc::new(AtomicBool::new(false));
+        let token = Arc::new(WorkerState::default());
         let worker = Self(token.clone());
         let (ready, response) = oneshot::channel();
         cmd.stdin(Stdio::piped())
@@ -120,7 +125,7 @@ impl Drop for Worker {
 }
 
 fn stop(token: &Token) {
-    token.store(true, Ordering::Release);
+    token.cancelled.store(true, Ordering::Release);
     WORKERS
         .lock()
         .unwrap()
@@ -129,11 +134,16 @@ fn stop(token: &Token) {
 
 fn launch(mut cmd: Command, token: &Token) -> io::Result<(Pipes, mpsc::Receiver<Page>)> {
     let mut workers = WORKERS.lock().unwrap();
-    if token.load(Ordering::Acquire) {
+    if token.cancelled.load(Ordering::Acquire) {
         return Err(io::Error::other("PDF preview closed"));
     }
     if workers.len() == MAX_WORKERS {
-        workers.pop_front();
+        let mut oldest = workers.pop_front().unwrap();
+        // Mark a deliberate eviction before closing the pipes. A worker
+        // that already exited must still report the original failure.
+        if matches!(oldest.child.try_wait(), Ok(None)) {
+            oldest.token.evicted.store(true, Ordering::Release);
+        }
     }
     let mut child = cmd.spawn()?;
     let pipes = Pipes {
@@ -155,21 +165,26 @@ pub(super) struct Response<T> {
 }
 
 impl<T> Response<T> {
-    pub async fn wait(self, timeout: impl Future<Output = ()>) -> Result<T, String> {
+    /// None means the worker was evicted, including while blocked on a reply.
+    pub async fn wait(self, timeout: impl Future<Output = ()>) -> Result<Option<T>, String> {
         let result = match futures::future::select(self.response, Box::pin(timeout)).await {
             futures::future::Either::Left((reply, _)) => {
                 reply.unwrap_or_else(|_| Err(COMPLEX.into()))
             }
             futures::future::Either::Right(_) => Err("PDF preview timed out.".into()),
         };
-        if result.is_ok() {
+        {
             let mut workers = WORKERS.lock().unwrap();
-            if let Some(live) = workers
-                .iter_mut()
-                .find(|w| Arc::ptr_eq(&w.token, &self.token))
+            if self.token.evicted.load(Ordering::Acquire) {
+                return Ok(None);
+            }
+            if result.is_ok()
+                && let Some(live) = workers
+                    .iter_mut()
+                    .find(|w| Arc::ptr_eq(&w.token, &self.token))
                 && matches!(live.child.try_wait(), Ok(None))
             {
-                return result;
+                return result.map(Some);
             }
         }
         stop(&self.token);
@@ -318,7 +333,10 @@ mod tests {
 
     async fn start(cmd: Command) -> Worker {
         let (worker, ready) = Worker::start(cmd, test_pdf(2)).unwrap();
-        assert_eq!(ready.wait(timeout()).await.unwrap(), [0.0, 0.5, 1.0]);
+        assert_eq!(
+            ready.wait(timeout()).await.unwrap().unwrap(),
+            [0.0, 0.5, 1.0]
+        );
         worker
     }
 
@@ -364,18 +382,20 @@ mod tests {
         let pid = test_pid(&first);
         let second = start(command().unwrap()).await;
         let second_pid = test_pid(&second);
-        first.render(PAGE).wait(timeout()).await.unwrap();
+        first.render(PAGE).wait(timeout()).await.unwrap().unwrap();
         first
             .render(Raster { index: 1, ..PAGE })
             .wait(timeout())
             .await
+            .unwrap()
             .unwrap();
         assert_eq!(test_pid(&first), pid);
         let third = start(command().unwrap()).await;
         assert_reaped(second_pid);
+        assert!(second.render(PAGE).wait(timeout()).await.unwrap().is_none());
         assert_eq!(WORKERS.lock().unwrap().len(), MAX_WORKERS);
         assert_eq!(test_pid(&first), pid);
-        third.render(PAGE).wait(timeout()).await.unwrap();
+        third.render(PAGE).wait(timeout()).await.unwrap().unwrap();
     }
 
     #[tokio::test]

@@ -1536,9 +1536,12 @@ fn validate_workspace_search_query(query: &str) -> Result<(), WorkspaceFilesErro
 // fresh snapshot so each open observes the current file. The byte budget is
 // shared across workspaces and the idle timeout prevents stale snapshots from
 // competing indefinitely with active transfers.
+#[cfg(unix)]
 const PDF_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
+#[cfg(unix)]
 const PDF_CACHE_IDLE: Duration = Duration::from_secs(90);
 
+#[cfg(unix)]
 #[derive(PartialEq, Eq)]
 struct PdfCacheKey {
     root: PathBuf,
@@ -1546,6 +1549,7 @@ struct PdfCacheKey {
     checkout_id: String,
 }
 
+#[cfg(unix)]
 struct PdfCacheEntry {
     key: PdfCacheKey,
     revision: std::fs::Metadata,
@@ -1556,11 +1560,13 @@ struct PdfCacheEntry {
 
 #[derive(Default)]
 struct PdfCache {
+    #[cfg(unix)]
     entries: Mutex<Vec<PdfCacheEntry>>,
     #[cfg(test)]
     disk_reads: AtomicUsize,
 }
 
+#[cfg(unix)]
 impl PdfCache {
     fn get(
         &self,
@@ -1618,17 +1624,10 @@ impl PdfCache {
 }
 
 // On Unix, a same-size rewrite whose mtime is restored still changes ctime.
+#[cfg(unix)]
 fn same_pdf_cache_change_time(before: &std::fs::Metadata, after: &std::fs::Metadata) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        before.ctime() == after.ctime() && before.ctime_nsec() == after.ctime_nsec()
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (before, after);
-        true
-    }
+    use std::os::unix::fs::MetadataExt;
+    before.ctime() == after.ctime() && before.ctime_nsec() == after.ctime_nsec()
 }
 
 fn read_image_blocking(
@@ -1649,7 +1648,7 @@ fn read_image_with_cache(
     root: &Path,
     relative: &WorkspaceRelativePath,
     request: &zeron_proto::ReadWorkspaceImageRequest,
-    cache: &PdfCache,
+    _cache: &PdfCache,
 ) -> Result<zeron_proto::WorkspaceImageChunk, WorkspaceFilesError> {
     use base64::Engine as _;
     use std::io::Read;
@@ -1704,17 +1703,24 @@ fn read_image_with_cache(
     }
     // Single-frame files never have a continuation. Skipping them also
     // bounds the number of keys, even for empty or very small PDFs.
+    #[cfg(unix)]
     let key = (mime == "application/pdf" && opened.len() > WORKSPACE_IMAGE_CHUNK_BYTES as u64)
         .then(|| PdfCacheKey {
             root: root.to_path_buf(),
             relative: relative.as_path().to_path_buf(),
             checkout_id: request.expected_checkout_id.clone(),
         });
+    #[cfg(unix)]
     let cached = key
         .as_ref()
         .filter(|_| request.offset > 0)
         .zip(request.expected_content_hash.as_deref())
-        .and_then(|(key, hash)| cache.get(key, &opened, hash));
+        .and_then(|(key, hash)| _cache.get(key, &opened, hash));
+    // Windows lacks the change-time and inode checks needed for safe reuse.
+    // Re-reading and hashing each chunk preserves correctness at a performance cost.
+    #[cfg(not(unix))]
+    let cached: Option<(Arc<Box<[u8]>>, String)> = None;
+    #[cfg(unix)]
     let from_cache = cached.is_some();
     let (bytes, cached_hash) = if let Some((bytes, hash)) = cached {
         (bytes, Some(hash))
@@ -1722,7 +1728,7 @@ fn read_image_with_cache(
         let mut bytes = Vec::with_capacity(opened.len().min(max_bytes as u64) as usize);
         #[cfg(test)]
         if mime == "application/pdf" {
-            cache.disk_reads.fetch_add(1, Ordering::Relaxed);
+            _cache.disk_reads.fetch_add(1, Ordering::Relaxed);
         }
         (&mut file)
             .take(max_bytes as u64 + 1)
@@ -1737,10 +1743,16 @@ fn read_image_with_cache(
     if bytes.len() > max_bytes
         || !same_file_revision(&before, &after)
         || !same_file_revision(&opened, &handle_after)
-        || (mime == "application/pdf"
-            && (!same_pdf_cache_change_time(&before, &after)
-                || !same_pdf_cache_change_time(&opened, &handle_after)))
         || bytes.len() as u64 != after.len()
+    {
+        return Err(WorkspaceFilesError::Io(
+            "Image changed during read or exceeds preview limit".into(),
+        ));
+    }
+    #[cfg(unix)]
+    if mime == "application/pdf"
+        && (!same_pdf_cache_change_time(&before, &after)
+            || !same_pdf_cache_change_time(&opened, &handle_after))
     {
         return Err(WorkspaceFilesError::Io(
             "Image changed during read or exceeds preview limit".into(),
@@ -1759,10 +1771,11 @@ fn read_image_with_cache(
     if request.offset > bytes.len() {
         return Err(bad_path("Invalid image offset"));
     }
+    #[cfg(unix)]
     if let Some(key) = key
         && !from_cache
     {
-        cache.insert(key, after, hash.clone(), bytes.clone());
+        _cache.insert(key, after, hash.clone(), bytes.clone());
     }
     let end = request
         .offset
@@ -3963,7 +3976,7 @@ mod image_tests {
     }
 
     #[test]
-    fn pdf_continuations_reuse_one_read_and_reject_a_changed_file() {
+    fn pdf_continuations_follow_platform_policy_and_reject_a_changed_file() {
         use base64::Engine as _;
 
         let dir = tempfile::tempdir().unwrap();
@@ -3989,19 +4002,28 @@ mod image_tests {
             );
         }
         assert_eq!(received, original);
+        #[cfg(unix)]
         assert_eq!(cache.disk_reads.load(Ordering::Relaxed), 1);
+        #[cfg(not(unix))]
+        assert_eq!(cache.disk_reads.load(Ordering::Relaxed), 4);
 
         // A subsequent open refreshes the snapshot. A change after that open
         // cannot be served from the previous cached version.
         request.offset = 0;
         request.expected_content_hash = None;
         let first = read_image_with_cache(&root, &relative, &request, &cache).unwrap();
+        #[cfg(unix)]
         assert_eq!(cache.disk_reads.load(Ordering::Relaxed), 2);
+        #[cfg(not(unix))]
+        assert_eq!(cache.disk_reads.load(Ordering::Relaxed), 5);
         std::fs::write(root.join("multi.pdf"), vec![0x32; original.len() + 1]).unwrap();
         request.offset = first.next_offset;
         request.expected_content_hash = Some(first.content_hash);
         let error = read_image_with_cache(&root, &relative, &request, &cache).unwrap_err();
         assert!(error.to_string().contains("changed between chunks"));
+        #[cfg(unix)]
         assert_eq!(cache.disk_reads.load(Ordering::Relaxed), 3);
+        #[cfg(not(unix))]
+        assert_eq!(cache.disk_reads.load(Ordering::Relaxed), 6);
     }
 }

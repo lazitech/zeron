@@ -223,7 +223,7 @@ impl PdfPreview {
                     .flatten()
                     .ok_or("Could not start the PDF renderer.")?;
                 let offsets = ready.wait(executor.timer(WORKER_TIMEOUT)).await?;
-                Ok(Document { offsets })
+                Ok(offsets.map(|offsets| Document { offsets }))
             }
             .await;
             let _ = this.update(cx, |view, cx| {
@@ -232,7 +232,8 @@ impl PdfPreview {
                 }
                 view.task = None;
                 match result {
-                    Ok(document) => view.document = Some(document),
+                    Ok(Some(document)) => view.document = Some(document),
+                    Ok(None) => view.worker = None,
                     Err(error) => {
                         view.worker = None;
                         view.error = Some(error);
@@ -285,7 +286,10 @@ impl PdfPreview {
         let Some(&request) = self.wanted.iter().find(|p| !self.pages.contains_key(p)) else {
             return;
         };
-        let Some(worker) = &self.worker else { return };
+        let Some(worker) = &self.worker else {
+            self.reload(cx);
+            return;
+        };
         let response = worker.render(request);
         let generation = self.generation;
         self.task = Some(cx.spawn(async move |this, cx| {
@@ -298,10 +302,11 @@ impl PdfPreview {
                 }
                 view.task = None;
                 match result {
-                    Ok(image) if view.wanted.contains(&request) => {
+                    Ok(Some(image)) if view.wanted.contains(&request) => {
                         view.pages.insert(request, image);
                     }
-                    Ok(_) => {}
+                    Ok(Some(_)) => {}
+                    Ok(None) => view.worker = None,
                     Err(error) => {
                         view.release(cx);
                         view.error = Some(error);
@@ -326,18 +331,23 @@ impl Render for PdfPreview {
             .overflow_hidden()
             .text_size(px(12.0))
             .text_color(muted);
-        if self.document.is_none() {
+        // A hidden preview must not immediately reclaim a slot after eviction.
+        // Restart on the next draw (or once a new page is needed).
+        if self.document.is_none() && self.task.is_none() && self.error.is_none() && !self.suspended
+        {
+            self.reload(cx);
+        }
+        let viewport = self.viewport(window);
+        self.update_pages(viewport, cx);
+        let Some(document) = &self.document else {
             return root
                 .flex()
                 .items_center()
                 .justify_center()
                 .px(px(16.0))
                 .child(self.error.clone().unwrap_or_else(|| "Loading PDF…".into()));
-        }
-        let viewport = self.viewport(window);
+        };
         let width = viewport.width;
-        self.update_pages(viewport, cx);
-        let document = self.document.as_ref().unwrap();
         let mut column = div()
             .relative()
             .w_full()
@@ -440,6 +450,7 @@ pub(super) mod tests {
             offsets: ready
                 .wait(tokio::time::sleep(WORKER_TIMEOUT))
                 .await
+                .unwrap()
                 .unwrap(),
         };
         let viewport = Viewport {
@@ -453,6 +464,7 @@ pub(super) mod tests {
             .render(request)
             .wait(tokio::time::sleep(WORKER_TIMEOUT))
             .await
+            .unwrap()
             .unwrap();
         assert_eq!(
             image.size(0),
@@ -547,6 +559,15 @@ pub(super) mod tests {
 
     #[gpui::test]
     fn outside_pdf_loads_from_owner_scrolls_and_releases_pages(cx: &mut gpui::TestAppContext) {
+        check_scrolling(cx, false);
+    }
+
+    #[gpui::test]
+    fn preview_resumes_after_two_newer_workers_evict_it(cx: &mut gpui::TestAppContext) {
+        check_scrolling(cx, true);
+    }
+
+    fn check_scrolling(cx: &mut gpui::TestAppContext, evict: bool) {
         let _guard = pdf_process::TEST_LOCK.lock().unwrap();
         // The real pipe thread wakes the executor outside its deterministic scheduler.
         cx.executor().allow_parking();
@@ -588,6 +609,21 @@ pub(super) mod tests {
             }
         };
         wait_for_page(0, cx);
+        let mut newer = Vec::new();
+        if evict {
+            let pid = view.read_with(cx, |view, _| {
+                pdf_process::test_pid(view.worker.as_ref().unwrap())
+            });
+            for _ in 0..2 {
+                let (worker, ready) =
+                    Worker::start(pdf_process::command().unwrap(), test_pdf(1)).unwrap();
+                futures::executor::block_on(ready.wait(std::future::pending()))
+                    .unwrap()
+                    .unwrap();
+                newer.push(worker);
+            }
+            pdf_process::assert_reaped(pid);
+        }
         view.update(cx, |view, cx| {
             assert!(view.error.is_none(), "{:?}", view.error);
             assert!(view.pages.keys().any(|page| page.index == 0));
