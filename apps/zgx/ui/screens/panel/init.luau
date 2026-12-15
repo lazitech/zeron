@@ -654,6 +654,7 @@ M.Panel = ui.component(function(props: Props): Node
 					return ui.image { src = path, w = 14, h = 14, fit = "contain", rounded = "$radius.sm" }
 				end)
 			elseif tab.kind == "plugin" then Icon { name = (tab.icon or "widget") :: any, size = 14 }
+			elseif Lanes and Lanes.is_worker(tab) then ds.Mark { name = "openai", size = 14, bare = true }
 			elseif (tab.kind == "side_chat" or tab.kind == "subagent") and Lanes then Icon { name = Lanes.icon(tab) :: any, size = 14 }
 			else ui.presence(function(): string
 				if tab.kind == "files" then

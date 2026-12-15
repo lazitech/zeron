@@ -17,7 +17,7 @@ pub fn install(host: &ScriptHost) {
             .field("execution_key")
             .map(crate::auth::text)
             .filter(|k| !k.is_empty());
-        if doc.is_empty() || id.is_empty() {
+        if doc.is_empty() || id.is_empty() || doc.starts_with("codex-flow:") {
             return Err("failed".into());
         }
         let mut params = json!({ "chatId": doc, "toolId": id, "offset": 0 });
@@ -45,7 +45,7 @@ pub fn install(host: &ScriptHost) {
 
     host.async_action("chat.tool_blob", |arg| async move {
         let blob = arg.field("ref").map(crate::auth::text).unwrap_or_default();
-        if blob.is_empty() {
+        if blob.is_empty() || blob.split('/').any(|part| part.starts_with("codex-flow:")) {
             return Err("no ref".into());
         }
         let reply = engine::get().call("FetchToolBlob", json!({ "blobRef": blob })).await?;

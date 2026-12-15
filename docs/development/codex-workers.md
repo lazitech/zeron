@@ -11,7 +11,9 @@ section after Side chats and Subagents. It follows the Subagents lane's style.
   - Running cards (Working, Reviewing, Starting) come first.
   - Then cards that need attention: needs changes, tests failed, tests
     unverified, partial, blocked, error, interrupted.
-  - Passed and no-change cards fold away under `N passed`.
+  - Passed and no-change cards fold away under `N passed`. Opening the fold
+    shows eight cards; Show more adds ten at a time. Folds and paging reset
+    when the open chat changes.
 - **Tooltip.** Phase, role, effort, attempt and time; current activity or
   summary; test and review results or the error; the branch.
 - **Click.** Clicking a recorded card opens its worker transcript in a right
@@ -38,7 +40,9 @@ Status, review and ship commands never create rows.
 |---|---|
 | Wire contract: dispatches, phases, card summaries, transcript frames | `crates/proto/src/codex_flow.rs` |
 | Command parser (quoting, heredocs, wrappers; never expands or runs anything) | `crates/proto/src/codex_flow_command.rs` |
-| Dispatch extraction, lane grouping, rows, watch and worker tab | `crates/ui/src/shell/session_lanes.rs`, `crates/ui/src/shell/session_lanes/codex_flow.rs`, `Shell::add_codex_flow_surface` in `crates/ui/src/shell.rs` |
+| zgx dispatch extraction and lane grouping | `apps/zgx/src/codex_flow_rows.rs` |
+| zgx shared cards watch, incremental rows and worker transcript routing | `apps/zgx/src/codex_flow.rs`, `apps/zgx/src/codex_flow_chat.rs` |
+| zgx lanes section and worker tab | `apps/zgx/ui/ds/codex_workers.luau`, `apps/zgx/ui/screens/chat/lanes.luau`, `apps/zgx/ui/screens/chat/lane_tab.luau` |
 | Resolution, records, lock and activity, transcript conversion | `crates/engine/src/codex_flow.rs`, `crates/engine/src/codex_flow/transcript.rs` |
 | Streams | `WatchCodexFlowCards`, `WatchCodexFlowTranscript` in `crates/engine/src/rpc.rs` |
 
@@ -86,8 +90,9 @@ batch, not this run.
   containment. It never creates, writes or locks its files. Lock state comes
   from `/proc/locks` on Linux; other platforms never report Interrupted.
 - `codex-flow:` doc IDs never reach the engine's doc or blob APIs. The guards
-  are in `watch_subagent_doc`, `add_subagent_surface`,
-  `fetch_subagent_blob` and the transcript's sidecar fetch.
+  are in zgx's `View::subscribe`, `View::open_frozen`, and
+  `tool_details.rs`'s tool-output/blob actions. Synthetic tabs use only
+  `WatchCodexFlowTranscript`, including when opened as a frozen subagent.
 - Both streams use drop-cancelled, checked subscriptions. An older host
   answers with an unknown-method error, and the section then shows
   `Status unavailable on this device`.
@@ -104,10 +109,18 @@ batch, not this run.
 ```sh
 source /home/lazic/miniconda3/etc/profile.d/conda.sh
 conda activate zeron-dev
-cargo test --locked -p zeron-proto -p zeron-engine -p zeron-ui --lib codex_flow
-cargo test --locked -p zeron-ui --lib session_lanes
+cargo test --locked -p zeron-proto -p zeron-engine --lib codex_flow
+cd apps/zgx
+cargo test --locked --bin zeron-zgx codex_flow
+LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 LANGUAGE=en ~/.local/share/zgx-cli/bin/zgx test ui worker
 ```
 
-There is no screenshot fixture for this section. To check it visually, run
-`cargo run -p zeron`, open a Claude Code chat that dispatched cards with
-`codex-flow-lite task`, and look at the lanes card in the right sidebar.
+The GPUI behavior reference remains at tag `personal-gpui-ui-final` in
+`crates/ui/src/shell/session_lanes.rs`, its `codex_flow.rs` module, and
+`Shell::add_codex_flow_surface` in `crates/ui/src/shell.rs`.
+
+There is no screenshot fixture for this section. The zgx gallery's Session
+lanes example includes fixture workers; Luau tests cover their groups, fold,
+tooltips, tab opening, updates in place and unavailable hosts. For a live
+check, use a staging chat that already dispatched `codex-flow-lite task` and
+look at its lanes card; inspecting it does not dispatch another worker.

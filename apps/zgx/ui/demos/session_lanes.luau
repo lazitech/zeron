@@ -14,6 +14,11 @@ local subs = ui.state("lanes_demo_subs", {
 	{ ref = "r4", title = "check the lockfile", status = "failed", agent = "claude", at = NOW - 1200 },
 } :: { any })
 local said = ui.state("lanes_demo_said", "Pick a lane.")
+local workers = {
+	{ key = "one", title = "implement-ui", phase = "working", started_at = NOW - 90, doc = "codex-flow:demo:0123456789abcdefabcd:implement-ui", card = { role = "sol", effort = "medium", attempts = 1, activity = "Implementing the lanes card" } },
+	{ key = "two", title = "review-tests", phase = "tests_failed", detail = "Tests failed" },
+	{ key = "three", title = "prepare-host", phase = "passed", doc = "codex-flow:demo:0123456789abcdefabcd:prepare-host", card = { role = "astra", attempts = 1 } },
+}
 
 local function card(list: () -> { any }, subagents: () -> { any }): Node
 	return SessionLanes {
@@ -22,6 +27,8 @@ local function card(list: () -> { any }, subagents: () -> { any }): Node
 		end,
 		side = list,
 		subagents = subagents,
+		workers = function(): { any } return workers end,
+		on_open_worker = function(worker: any) said:set(`Opened Codex worker “{worker.title}”`) end,
 		on_new = function()
 			said:set("New side chat")
 		end,

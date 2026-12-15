@@ -15,6 +15,9 @@ use crate::engine::{
     rpc::{Rpc, Watch},
 };
 
+#[path = "codex_flow_chat.rs"]
+mod codex_flow_chat;
+
 type Outcome = &'static str;
 
 const STALE_SECONDS: i64 = 45;
@@ -84,11 +87,13 @@ struct Entry {
     patched: Option<std::collections::HashSet<String>>,
     kept_sum: std::cell::Cell<Option<u64>>,
     kept_bytes: std::cell::Cell<Option<usize>>,
+    codex_dispatches: Vec<zeron_proto::codex_flow::CodexFlowDispatch>,
 }
 
 impl Entry {
     fn new(json: Json) -> Self {
         Self {
+            codex_dispatches: crate::codex_flow_rows::dispatches(&json),
             id: json["id"].as_str().unwrap_or_default().into(),
             json: Some(json),
             sum: 0,
@@ -116,6 +121,15 @@ impl Entry {
         let bytes = serde_json::to_vec(json).map_or(0, |b| b.len());
         self.kept_bytes.set(Some(bytes));
         bytes
+    }
+
+    fn flow_dispatches(&self) -> Vec<zeron_proto::codex_flow::CodexFlowDispatch> {
+        self.json.as_ref().map(crate::codex_flow_rows::dispatches).unwrap_or_else(|| self.codex_dispatches.clone())
+    }
+
+    fn take_json(&mut self) -> Option<Json> {
+        self.codex_dispatches = self.flow_dispatches();
+        self.json.take()
     }
 
     fn json_mut(&mut self) -> Option<&mut Json> {
@@ -635,6 +649,8 @@ enum CatalogState {
 }
 
 struct View {
+    codex_flow: crate::codex_flow::Surface,
+    worker_parent: RefCell<Option<String>>,
     session: Shared,
     messages: Shared,
     subagents: Shared,
@@ -916,6 +932,8 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     chats.asks_shared.borrow_mut().push(host.shared("chat.asks", chats.asks_value()));
     chats.ask_parts_shared.borrow_mut().push(host.shared("chat.ask_details", chats.ask_details_value()));
     let view = Rc::new(View {
+        codex_flow: crate::codex_flow::Surface::new(host, "chat"),
+        worker_parent: RefCell::default(),
         session: host.shared("chat.session", Value::Nil),
         messages: host.shared("chat.messages", Value::List(Rc::from([]))),
         subagents: host.shared("chat.subagents", Value::List(Rc::from([]))),
@@ -970,6 +988,11 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
             }
             let id = args.field("id").map(text).filter(|s| !s.is_empty());
             let view = lanes.borrow_mut().entry(slot.clone()).or_insert_with(|| lane_view(&host, &slot)).clone();
+            if id.as_deref().is_some_and(|id| id.starts_with("codex-flow:")) {
+                *view.worker_parent.borrow_mut() = args.field("chat").map(text);
+                view.open_chat(id);
+                return;
+            }
             match (id, args.field("frozen").is_some_and(Value::truthy)) {
                 (Some(id), true) => view.open_frozen(id, args.field("chat").map(text).filter(|s| !s.is_empty())),
                 (id, _) => view.open_chat(id),
@@ -1156,6 +1179,8 @@ fn snapshot_frame(reply: &Json) -> Option<Json> {
 fn lane_view(host: &ScriptHost, slot: &str) -> Rc<View> {
     let chats = CHATS.with(Rc::clone);
     let view = Rc::new(View {
+        codex_flow: crate::codex_flow::Surface::new(host, &format!("chat.lane.{slot}")),
+        worker_parent: RefCell::default(),
         session: host.shared(&format!("chat.lane.{slot}.session"), Value::Nil),
         messages: host.shared(&format!("chat.lane.{slot}.messages"), Value::List(Rc::from([]))),
         subagents: host.shared(&format!("chat.lane.{slot}.subagents"), Value::List(Rc::from([]))),
@@ -3251,6 +3276,10 @@ impl View {
         if same {
             return;
         }
+        self.codex_flow.clear();
+        if !id.as_deref().is_some_and(|id| id.starts_with("codex-flow:")) {
+            self.worker_parent.borrow_mut().take();
+        }
         let chats = CHATS.with(Rc::clone);
         let was_snapshot = self.snapshot.replace(false);
         self.generation.set(self.generation.get() + 1);
@@ -3275,7 +3304,7 @@ impl View {
         self.follow_held(&held);
         self.publish_messages();
         self.publish_session();
-        if let Some(id) = self.open_id().filter(|id| chats.marks_seen(id)) {
+        if let Some(id) = self.open_id().filter(|id| !id.starts_with("codex-flow:") && chats.marks_seen(id)) {
             engine::get().spawn(async move {
                 let _ = engine::get().call("Mutate", json!({ "op": "markChatSeen", "chatId": id })).await;
             });
@@ -3283,9 +3312,19 @@ impl View {
     }
 
     fn open_frozen(self: &Rc<Self>, id: String, chat: Option<String>) {
+        if id.starts_with("codex-flow:") {
+            *self.worker_parent.borrow_mut() = chat;
+            self.open_chat(Some(id));
+            return;
+        }
+        if chat.as_deref().is_some_and(|parent| parent.starts_with("codex-flow:")) {
+            return;
+        }
         if self.open_id().as_deref() == Some(id.as_str()) {
             return;
         }
+        self.codex_flow.clear();
+        self.worker_parent.borrow_mut().take();
         self.generation.set(self.generation.get() + 1);
         self.snapshot.set(true);
         *self.open.borrow_mut() = Some(Open { id: id.clone(), ..Open::default() });
@@ -3324,7 +3363,12 @@ impl View {
             return;
         };
         let Some(id) = self.open_id() else { return };
+        self.publish_codex_flow();
         if CHATS.with(|c| c.creating.borrow().contains_key(&id)) {
+            return;
+        }
+        if id.starts_with("codex-flow:") {
+            self.subscribe_worker(&rpc, &id);
             return;
         }
         let generation = self.generation.get();
@@ -3608,7 +3652,7 @@ impl View {
                 .take(whole_from)
                 .rev()
                 .filter(|(_, e)| !e.id.is_empty() && !built.contains_key(&e.id))
-                .filter_map(|(at, e)| Some((at, e.id.to_string(), e.json.take()?)))
+                .filter_map(|(at, e)| Some((at, e.id.to_string(), e.take_json()?)))
                 .collect();
             if !off.is_empty() {
                 open.folding = Some(folding(off, &context));
@@ -3651,6 +3695,7 @@ impl View {
     }
 
     fn publish_messages(&self) {
+        self.publish_codex_flow();
         let chats = CHATS.with(Rc::clone);
         let subagents;
         let list = {
@@ -3730,7 +3775,11 @@ impl View {
             list
         };
         self.subagents.set(Value::List(subagents.into()));
-        self.messages.set(Value::List(list.into()));
+        if self.open_id().is_some_and(|id| id.starts_with("codex-flow:")) {
+            self.publish_worker_messages(list);
+        } else {
+            self.messages.set(Value::List(list.into()));
+        }
         self.publish_draft();
         self.after_model_moved();
     }
@@ -3751,6 +3800,8 @@ impl View {
     }
 
     fn publish_session(&self) {
+        self.publish_codex_flow();
+        if self.open_id().is_some_and(|id| id.starts_with("codex-flow:")) { return; }
         let chats = CHATS.with(Rc::clone);
         let value = {
             let open = self.open.borrow();
@@ -5631,7 +5682,7 @@ fn settle(entry: &mut Entry, at: usize, older_todo: &mut Option<(usize, Json)>) 
         return;
     }
     entry.sum = entry.sum();
-    let Some(json) = entry.json.take() else { return };
+    let Some(json) = entry.take_json() else { return };
     if older_todo.as_ref().is_none_or(|(place, _)| *place < at)
         && let Some(part) = latest_todo(std::iter::once(&json))
     {
@@ -5909,6 +5960,7 @@ fn with_host(entry: &Json, doc: &str, device: Option<&str>) -> Option<Json> {
 }
 
 pub(crate) fn host_of(doc: &str) -> Option<String> {
+    if doc.starts_with("codex-flow:") { return None; }
     let chats = CHATS.with(Rc::clone);
     let source = doc.split_once("--sub--").map_or(doc, |(chat, _)| chat);
     chats.target(&chats.chat(source)?)
@@ -10015,6 +10067,8 @@ mod tests {
         let app = TestApp::new(|runtime| ScriptHost::inline(runtime, "app", "return ui.text { \"x\" }"));
         let view = |open: Open| {
             Rc::new(View {
+                codex_flow: crate::codex_flow::Surface::default(),
+                worker_parent: RefCell::default(),
                 session: app.host.shared("t.session", Value::Nil),
                 messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
                 subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
@@ -10051,6 +10105,8 @@ mod tests {
         use zgx_script::{ScriptHost, Value, testing::TestApp};
         let app = TestApp::new(|runtime| ScriptHost::inline(runtime, "app", "return ui.text { \"x\" }"));
         let view = Rc::new(View {
+            codex_flow: crate::codex_flow::Surface::default(),
+            worker_parent: RefCell::default(),
             session: app.host.shared("usage.session", Value::Nil),
             messages: app.host.shared("usage.messages", Value::List(Rc::from([]))),
             subagents: app.host.shared("usage.subagents", Value::List(Rc::from([]))),
@@ -10104,6 +10160,8 @@ mod tests {
         let fixture: serde_json::Value = serde_json::from_str(include_str!("live_frames_fixture.json")).unwrap();
         let app = TestApp::new(|runtime| ScriptHost::inline(runtime, "app", "return ui.text { \"x\" }"));
         let view = Rc::new(View {
+            codex_flow: crate::codex_flow::Surface::default(),
+            worker_parent: RefCell::default(),
             session: app.host.shared("t.session", Value::Nil),
             messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
             subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
@@ -10142,6 +10200,8 @@ mod tests {
         let reply = |id: &str, words: &str| json!({ "id": id, "role": "assistant", "status": "complete", "parts": [text(id, words)], "createdAt": 1_762_000_000_000_i64 });
         let held: Vec<Entry> = (0..50).map(|i| Entry::new(reply(&format!("a{i}"), "done"))).collect();
         let view = Rc::new(View {
+            codex_flow: crate::codex_flow::Surface::default(),
+            worker_parent: RefCell::default(),
             session: app.host.shared("t.session", Value::Nil),
             messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
             subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
@@ -10221,6 +10281,8 @@ mod tests {
         };
         let held: Vec<Entry> = [prompt("u0"), reply("a0"), prompt("u1"), writing(thought)].into_iter().map(Entry::new).collect();
         let view = Rc::new(View {
+            codex_flow: crate::codex_flow::Surface::default(),
+            worker_parent: RefCell::default(),
             session: app.host.shared("t.session", Value::Nil),
             messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
             subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
@@ -10261,6 +10323,8 @@ mod tests {
         };
         let held: Vec<Entry> = (0..10).map(|i| Entry::new(reply(&format!("a{i}"), "done"))).collect();
         let view = Rc::new(View {
+            codex_flow: crate::codex_flow::Surface::default(),
+            worker_parent: RefCell::default(),
             session: app.host.shared("t.session", Value::Nil),
             messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
             subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
@@ -10309,6 +10373,8 @@ mod tests {
         let reply = |id: &str| json!({ "id": id, "role": "assistant", "status": "complete", "parts": [text(id, "done")], "createdAt": 1_762_000_000_000_i64 });
         let held: Vec<Entry> = [prompt("u0"), reply("a0")].into_iter().map(Entry::new).collect();
         let view = Rc::new(View {
+            codex_flow: crate::codex_flow::Surface::default(),
+            worker_parent: RefCell::default(),
             session: app.host.shared("t.session", Value::Nil),
             messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
             subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),

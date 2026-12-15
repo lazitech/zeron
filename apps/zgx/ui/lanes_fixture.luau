@@ -8,6 +8,7 @@ local route = require("@app/screens/shell/route")
 local lanes = require("@app/screens/chat/lanes")
 local Panel = require("@app/screens/panel")
 local Activity = require("@ds/activity")
+local CodexWorkers = require("@ds/codex_workers")
 
 local said = ui.state("calls", "")
 local function note(what: string)
@@ -40,6 +41,78 @@ local function settled(ok: boolean, value: any): any
 end
 
 local NOW = os.time()
+local worker_rows = ui.shared("chat.codex_flow.rows", {} :: { any })
+local worker_unavailable = ui.shared("chat.codex_flow.unavailable", false)
+local worker_transcript_unavailable = false
+local worker_tooltip = ui.state("worker_tooltip", "")
+local worker_tooltip_summary = ui.state("worker_tooltip_summary", "")
+local worker_tooltip_error = ui.state("worker_tooltip_error", "")
+local worker_tooltip_findings = ui.state("worker_tooltip_findings", "")
+ui.effect(function()
+	local tip = ""
+	for _, worker in worker_rows:get() do
+		if worker.key == "running" then tip = CodexWorkers.tooltip(worker) end
+	end
+	worker_tooltip:set(tip)
+	worker_tooltip_summary:set(CodexWorkers.tooltip({ phase = "no_changes", card = { role = "astra", attempts = 1, elapsedSecs = 60, summary = "Nothing\nchanged", branch = "feature/test" } }))
+	worker_tooltip_error:set(CodexWorkers.tooltip({ phase = "error", card = { role = "sol", attempts = 2, error = "Command\nfailed", findings = 3, testStatus = "failed" } }))
+	worker_tooltip_findings:set(CodexWorkers.tooltip({ phase = "needs_changes", card = { role = "sol", attempts = 2, findings = 2, reviewStatus = "needs_changes" } }))
+end)
+ui.command { id = "workers", title = "Worker fixtures", run = function()
+	worker_rows:set({
+		{ key = "attention", title = "needs-work", phase = "tests_failed", detail = "Tests failed" },
+		{ key = "passed", title = "finished", phase = "passed", doc = "codex-flow:d:0123456789abcdefabcd:finished", card = { role = "astra", attempts = 1 } },
+		{ key = "running", title = "live", phase = "working", started_at = NOW - 60, doc = "codex-flow:d:0123456789abcdefabcd:live", card = { role = "sol", effort = "medium", attempts = 2, attemptStartedAt = "2026-12-14T00:00:00Z", activity = "Running tests", testStatus = "passed", reviewStatus = "passed", branch = "codex-flow/card/live" } },
+		{ key = "reviewing", title = "reviewing", phase = "reviewing", started_at = NOW - 30 },
+	})
+end }
+ui.command { id = "workers_unavailable", title = "Workers unavailable", run = function()
+	worker_rows:set({})
+	worker_unavailable:set(true)
+end }
+ui.command { id = "worker_update", title = "Worker progress", run = function()
+	local updated = table.clone(worker_rows:peek()[3])
+	updated.card = table.clone(updated.card)
+	updated.card.activity = "Reviewing progress"
+	worker_rows:set_key({ 3 }, updated)
+end }
+ui.command { id = "worker_passes", title = "Worker passes", run = function()
+	local updated = table.clone(worker_rows:peek()[3])
+	updated.phase = "passed"
+	worker_rows:set_key({ 3 }, updated)
+end }
+ui.command { id = "worker_no_changes", title = "Worker has no changes", run = function()
+	local updated = table.clone(worker_rows:peek()[2])
+	updated.phase = "no_changes"
+	worker_rows:set_key({ 2 }, updated)
+end }
+ui.command { id = "workers_many_passed", title = "Many passed workers", run = function()
+	local rows = {}
+	for i = 1, 20 do
+		local name = string.format("worker-%02d", i)
+		table.insert(rows, { key = name, title = name, phase = if i % 2 == 0 then "no_changes" else "passed" })
+	end
+	worker_rows:set(rows)
+end }
+ui.command { id = "workers_other_chat", title = "Switch worker chat", run = function()
+	local chats = table.clone(sessions.now:peek().chats)
+	local other = table.clone(chats[1])
+	other.id, other.title = "chat-2", "Other chat"
+	table.insert(chats, other)
+	sessions.now:set_key({ "chats" }, chats)
+	-- Simulate the host having opened this chat; the fixture owns no engine.
+	ui.shared("chat.watching", ""):set("chat-2")
+	route.open_session("chat-2")
+	local session = table.clone(store.session:peek() :: any)
+	session.id = "chat-2"
+	store.session:set(session)
+end }
+ui.command { id = "workers_chinese", title = "Workers in Chinese", run = function()
+	ui.locale:set("zh-Hans")
+end }
+ui.command { id = "worker_transcript_unavailable", title = "Worker transcript unavailable", run = function()
+	worker_transcript_unavailable = true
+end }
 local parent_place = { branch = "main", cwd = "/proj" }
 local children = {
 	{ id = "side-a", parent = "chat-1", title = "Looking at the tests", device = "d", status = "working", updated = NOW - 60, created = NOW - 120, agent = "openai" },
@@ -195,6 +268,9 @@ stub_lanes.watch = function(slot: string, id: string?, frozen: boolean?, _chat: 
 	note(`watch:{id or "none"}{if frozen then ":frozen" else ""}`)
 	if id then
 		lanes.view(slot).messages:set({ { id = `{id}-m`, role = "assistant", text = `This is {id}` } })
+		if string.sub(id, 1, 11) == "codex-flow:" then
+			lanes.view(slot).session:set({ id = id, state = "ready", harness = "codex", codex_flow_unavailable = worker_transcript_unavailable })
+		end
 		if id == "side-a" then
 			lanes.view(slot).session:set({ id = id, state = "ready", harness = "codex", model = "codex/gpt-6.1", effort = "medium", access = "edits", project = "p1", device = "d", branch = "feature", cwd = "/proj/.zeron/worktrees/feature", running = false, steers = true, context_tokens = 52000, context_window = 200000 })
 		end

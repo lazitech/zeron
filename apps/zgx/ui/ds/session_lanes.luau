@@ -7,6 +7,7 @@ local Mark = require("@self/mark")
 local control = require("@self/control")
 local status = require("@self/status")
 local locale = require("@self/locale")
+local CodexWorkers = require("@self/codex_workers")
 
 export type Child = { id: string, title: string, status: string?, agent: string?, updated: number? }
 export type Sub = { ref: string, title: string, status: string?, agent: string?, at: number? }
@@ -18,6 +19,9 @@ export type Props = {
 	on_fork: () -> (),
 	on_open_side: (child: Child) -> (),
 	on_open_subagent: (sub: Sub) -> (),
+	workers: (() -> { any })?,
+	workers_unavailable: (() -> boolean)?,
+	on_open_worker: ((any) -> ())?,
 	w: number?,
 }
 
@@ -339,5 +343,11 @@ return ui.component(function(props: Props): Node
 			}),
 			ui.column { w_full = true, gap = "$zeron.list.gap", ui.each(finished, sub_row, { key = by_ref, w_full = true }) },
 		}),
+		CodexWorkers.Section {
+			session = props.session,
+			rows = props.workers or function(): { any } return {} end,
+			unavailable = props.workers_unavailable or function(): boolean return false end,
+			on_open = props.on_open_worker or function(_row: any) end,
+		},
 	}
 end)
