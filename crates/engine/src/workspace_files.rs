@@ -1539,7 +1539,9 @@ fn read_image_blocking(
 ) -> Result<zeron_proto::WorkspaceImageChunk, WorkspaceFilesError> {
     use base64::Engine as _;
     use std::io::Read;
-    use zeron_proto::{MAX_WORKSPACE_IMAGE_BYTES, WORKSPACE_IMAGE_CHUNK_BYTES};
+    use zeron_proto::{
+        MAX_WORKSPACE_IMAGE_BYTES, MAX_WORKSPACE_PDF_BYTES, WORKSPACE_IMAGE_CHUNK_BYTES,
+    };
     let mime = match relative
         .as_path()
         .extension()
@@ -1556,20 +1558,27 @@ fn read_image_blocking(
         "svg" => "image/svg+xml",
         "bmp" => "image/bmp",
         "tif" | "tiff" => "image/tiff",
+        "pdf" => "application/pdf",
         _ => {
             return Err(WorkspaceFilesError::Unsupported(
                 "Unsupported workspace image format".into(),
             ));
         }
     };
+    let (max_bytes, limit_error) = if mime == "application/pdf" {
+        (MAX_WORKSPACE_PDF_BYTES, "PDF exceeds 32 MiB preview limit")
+    } else {
+        (
+            MAX_WORKSPACE_IMAGE_BYTES,
+            "Image exceeds 8 MiB preview limit",
+        )
+    };
     if request.offset > 0 && request.expected_content_hash.is_none() {
         return Err(bad_path("Image continuation requires a content hash"));
     }
     let before = checked_file_metadata(root, relative)?;
-    if before.len() > MAX_WORKSPACE_IMAGE_BYTES as u64 {
-        return Err(WorkspaceFilesError::Unsupported(
-            "Image exceeds 8 MiB preview limit".into(),
-        ));
+    if before.len() > max_bytes as u64 {
+        return Err(WorkspaceFilesError::Unsupported(limit_error.into()));
     }
     let mut file = std::fs::File::open(root.join(relative.as_path()))
         .map_err(|e| WorkspaceFilesError::Io(e.to_string()))?;
@@ -1581,14 +1590,14 @@ fn read_image_blocking(
     }
     let mut bytes = Vec::new();
     (&mut file)
-        .take(MAX_WORKSPACE_IMAGE_BYTES as u64 + 1)
+        .take(max_bytes as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| WorkspaceFilesError::Io(e.to_string()))?;
     let after = checked_file_metadata(root, relative)?;
     let handle_after = file
         .metadata()
         .map_err(|e| WorkspaceFilesError::Io(e.to_string()))?;
-    if bytes.len() > MAX_WORKSPACE_IMAGE_BYTES
+    if bytes.len() > max_bytes
         || !same_file_revision(&before, &after)
         || !same_file_revision(&opened, &handle_after)
         || bytes.len() as u64 != after.len()
@@ -3790,5 +3799,21 @@ mod image_tests {
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn workspace_pdf_chunks_use_pdf_mime_and_size_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let path = WorkspaceRelativePath::file("document.PDF").unwrap();
+        std::fs::write(root.join("document.PDF"), b"%PDF-1.4\n%%EOF").unwrap();
+        let chunk = read_image_blocking(&root, &path, &request()).unwrap();
+        assert_eq!(chunk.mime_type, "application/pdf");
+        assert!(chunk.done);
+        let file = std::fs::File::create(root.join("document.PDF")).unwrap();
+        file.set_len(zeron_proto::MAX_WORKSPACE_PDF_BYTES as u64 + 1)
+            .unwrap();
+        let error = read_image_blocking(&root, &path, &request()).unwrap_err();
+        assert!(error.to_string().contains("32 MiB"));
     }
 }

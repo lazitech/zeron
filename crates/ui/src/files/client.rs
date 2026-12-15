@@ -221,16 +221,50 @@ impl WorkspaceFilesClient {
         self.call(methods::READ_WORKSPACE_FILE, &request).await
     }
 
+    /// Legacy chats and plain folders may lack a checkout ID. Probe the owning
+    /// host for that identity only. Outside paths never need a checkout.
+    pub(super) async fn read_preview(
+        &self,
+        path: String,
+    ) -> Result<(String, Vec<u8>), FilesClientError> {
+        let checkout = if super::path_is_outside(&path) {
+            String::new()
+        } else if let Some(id) = self
+            .context
+            .checkout_id
+            .as_ref()
+            .filter(|id| !id.is_empty())
+        {
+            id.clone()
+        } else {
+            self.read_file(ReadWorkspaceFileRequest {
+                target: self.context.target.clone(),
+                path: path.clone(),
+            })
+            .await?
+            .checkout_id
+        };
+        self.read_image(path, checkout).await
+    }
+
     pub async fn read_image(
         &self,
         path: String,
         checkout_id: String,
     ) -> Result<(String, Vec<u8>), FilesClientError> {
         use base64::Engine as _;
-        use zeron_proto::{MAX_WORKSPACE_IMAGE_BYTES, WORKSPACE_IMAGE_CHUNK_BYTES};
+        use zeron_proto::{
+            MAX_WORKSPACE_IMAGE_BYTES, MAX_WORKSPACE_PDF_BYTES, WORKSPACE_IMAGE_CHUNK_BYTES,
+        };
+        let is_pdf = super::media_preview::is_pdf(&path);
+        let max_bytes = if is_pdf {
+            MAX_WORKSPACE_PDF_BYTES
+        } else {
+            MAX_WORKSPACE_IMAGE_BYTES
+        };
         // Outside files carry no checkout identity — the device resolves
         // them by absolute path.
-        if checkout_id.is_empty() && !path.starts_with('/') {
+        if checkout_id.is_empty() && !super::path_is_outside(&path) {
             return Err(FilesClientError::Decode(
                 "Workspace checkout identity unavailable".into(),
             ));
@@ -245,12 +279,24 @@ impl WorkspaceFilesClient {
         let mut bytes = Vec::new();
         let mut mime = None;
         let mut size = None;
-        for _ in 0..=MAX_WORKSPACE_IMAGE_BYTES / WORKSPACE_IMAGE_CHUNK_BYTES {
+        for _ in 0..=max_bytes / WORKSPACE_IMAGE_CHUNK_BYTES {
             let chunk: zeron_proto::WorkspaceImageChunk =
                 self.call(methods::READ_WORKSPACE_IMAGE, &request).await?;
+            if is_pdf {
+                if chunk.size > max_bytes {
+                    return Err(FilesClientError::Decode(
+                        "PDF exceeds 32 MiB preview limit".into(),
+                    ));
+                }
+                if chunk.mime_type != "application/pdf" {
+                    return Err(FilesClientError::Decode(
+                        "Expected a PDF from the workspace device".into(),
+                    ));
+                }
+            }
             if chunk.checkout_id != request.expected_checkout_id
                 || chunk.content_hash.is_empty()
-                || chunk.size > MAX_WORKSPACE_IMAGE_BYTES
+                || chunk.size > max_bytes
                 || chunk.data.len() > WORKSPACE_IMAGE_CHUNK_BYTES.div_ceil(3) * 4
                 || request
                     .expected_content_hash
@@ -976,5 +1022,59 @@ mod tests {
                 .is_err()
         );
         assert!(transport.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn pdf_reads_accept_pdf_limit_and_reject_oversized_or_wrong_mime() {
+        use base64::Engine as _;
+        use zeron_proto::{
+            MAX_WORKSPACE_IMAGE_BYTES, MAX_WORKSPACE_PDF_BYTES, WORKSPACE_IMAGE_CHUNK_BYTES,
+        };
+
+        let size = MAX_WORKSPACE_IMAGE_BYTES + 1;
+        let data = vec![42; size];
+        let responses = data
+            .chunks(WORKSPACE_IMAGE_CHUNK_BYTES)
+            .enumerate()
+            .map(|(index, part)| {
+                let end = index * WORKSPACE_IMAGE_CHUNK_BYTES + part.len();
+                Ok(serde_json::to_value(zeron_proto::WorkspaceImageChunk {
+                    checkout_id: "checkout".into(),
+                    content_hash: "hash".into(),
+                    mime_type: "application/pdf".into(),
+                    data: base64::engine::general_purpose::STANDARD.encode(part),
+                    next_offset: end,
+                    size,
+                    done: end == size,
+                })
+                .unwrap())
+            })
+            .collect();
+        let (client, _) = image_client(responses);
+        assert_eq!(
+            client
+                .read_image("document.PDF".into(), "checkout".into())
+                .await
+                .unwrap(),
+            ("application/pdf".into(), data)
+        );
+
+        let mut chunk = image_chunk(b"abcd", 4, true);
+        chunk["mimeType"] = "application/pdf".into();
+        chunk["size"] = serde_json::json!(MAX_WORKSPACE_PDF_BYTES + 1);
+        let (client, _) = image_client(vec![Ok(chunk)]);
+        assert!(
+            client
+                .read_image("document.pdf".into(), "checkout".into())
+                .await
+                .is_err()
+        );
+        let (client, _) = image_client(vec![Ok(image_chunk(b"abcd", 4, true))]);
+        assert!(
+            client
+                .read_image("document.pdf".into(), "checkout".into())
+                .await
+                .is_err()
+        );
     }
 }
