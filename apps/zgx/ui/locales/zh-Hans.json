@@ -3410,6 +3410,21 @@
       "other": "其他",
       "failed": "无法回复该子代理",
       "stop_failed": "无法停止该子代理"
+    },
+    "goal": {
+      "title": "目标",
+      "active": "进行中",
+      "paused": "已暂停",
+      "completed": "已完成",
+      "blocked": "受阻",
+      "budget_reached": "已达到预算",
+      "usage_limited": "已达到使用限额",
+      "tokens_used": "已用 Token",
+      "time_used": "已用时间",
+      "token_budget": "Token 预算",
+      "pause": "暂停",
+      "resume": "继续",
+      "refresh": "刷新"
     }
   },
   "panel": {

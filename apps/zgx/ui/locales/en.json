@@ -3410,6 +3410,21 @@
       "other": "Something else",
       "failed": "Couldn't answer that subagent",
       "stop_failed": "Couldn't stop that subagent"
+    },
+    "goal": {
+      "title": "Goal",
+      "active": "Active",
+      "paused": "Paused",
+      "completed": "Completed",
+      "blocked": "Blocked",
+      "budget_reached": "Budget reached",
+      "usage_limited": "Usage limit reached",
+      "tokens_used": "Tokens used",
+      "time_used": "Time used",
+      "token_budget": "Token budget",
+      "pause": "Pause",
+      "resume": "Resume",
+      "refresh": "Refresh"
     }
   },
   "panel": {

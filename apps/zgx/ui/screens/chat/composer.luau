@@ -24,6 +24,8 @@ local Warm = require("@app/screens/chat/warm")
 local DropOverlay = require("@ds/drop_overlay")
 local Asks = require("@app/screens/chat/asks")
 local Invocations = require("@app/screens/chat/invocations")
+local GoalCommands = require("@app/screens/chat/goal_commands")
+local GoalErrors = require("@app/screens/chat/goal_errors")
 local ZeronCommands = require("@app/screens/chat/zeron_commands")
 local Appshots = require("@app/screens/chat/appshots")
 local Carried = require("@app/screens/chat/carried")
@@ -623,6 +625,8 @@ local function Composer(): Node
 		end
 	end)
 	local notice = ui.computed(function(): any
+		local goal_error = GoalErrors.notice(session_id:get())
+		if goal_error then return goal_error end
 		local mine = own_notice:get()
 		if mine then
 			if mine.key then
@@ -789,12 +793,22 @@ local function Composer(): Node
 			ZeronCommands.run(zeron, session_id:peek())
 			return
 		end
+		local raw_quotes = shared.quotes:peek()
 		local typed, carried, raw_draft, raw_atoms = shared.take()
+		local native = Invocations.encode(ComposerAtoms.encode(raw_draft, raw_atoms))
+		local s = open()
+		local goal = GoalCommands.is_goal(agent() or (if s then s.harness else nil), native)
 		local pack = Carried.pack(carried, typed, text)
 		local attachments = pack.attachments
-		local words = Carried.settle(Invocations.encode(if pack.typed ~= "" then pack.typed else text), carried)
-		local text_out = Carried.text(words, pack)
+		local words = if goal then native else Carried.settle(Invocations.encode(if pack.typed ~= "" then pack.typed else text), carried)
+		local text_out = if goal then words else Carried.text(words, pack)
 		local id = session_id:peek()
+		if goal then
+			-- Staged context belongs to the next prompt, never to a goal objective.
+			shared.quotes:set(raw_quotes)
+			if id then shared.restore_cargo_of(id, carried) else shared.cargo:set(carried) end
+			if id then GoalErrors.clear(id) end
+		end
 		own_notice:set(nil)
 		if id then
 			local pick = shared.picks:peek()[id]
@@ -827,12 +841,16 @@ local function Composer(): Node
 						end
 					end
 				end, function(e: any)
-					own_notice:set { tone = "danger", key = send_error_key(e), dismissable = true }
+					if goal then GoalErrors.set(id, e) else own_notice:set { tone = "danger", key = send_error_key(e), dismissable = true } end
 					if shared.text:peek() == "" then
-						ComposerAtoms.apply(shared.text, shared.atoms, if #raw_atoms > 0 then raw_draft else text_out, raw_atoms)
+						ComposerAtoms.apply(shared.text, shared.atoms, if goal or #raw_atoms > 0 then raw_draft else text_out, raw_atoms)
 					end
-					shared.restore_cargo_of(id, carried)
+					if not goal then shared.restore_cargo_of(id, carried) end
 				end)
+			end
+			if goal then
+				deliver(store.new_id())
+				return
 			end
 			if machine.hold_reason() then
 				Held.add(id, { id = store.new_id(), at = os.time(), text = words, req = req })
@@ -903,16 +921,17 @@ local function Composer(): Node
 			if shared.text:peek() == "" then
 				ComposerAtoms.apply(shared.text, shared.atoms, if #raw_atoms > 0 then raw_draft else text_out, raw_atoms)
 			end
-			shared.restore_cargo_of("", carried)
+			if not goal then shared.restore_cargo_of("", carried) end
 		end
 		local function first_send_failed(chat_id: string, e: any)
+			if goal then GoalErrors.set(chat_id, e) end
 			if session_id:peek() == chat_id then
-				own_notice:set { tone = "danger", key = send_error_key(e), dismissable = true }
+				if not goal then own_notice:set { tone = "danger", key = send_error_key(e), dismissable = true } end
 				if shared.text:peek() == "" then
-					ComposerAtoms.apply(shared.text, shared.atoms, if #raw_atoms > 0 then raw_draft else text_out, raw_atoms)
+					ComposerAtoms.apply(shared.text, shared.atoms, if goal or #raw_atoms > 0 then raw_draft else text_out, raw_atoms)
 				end
 			end
-			shared.restore_cargo_of(chat_id, carried)
+			if not goal then shared.restore_cargo_of(chat_id, carried) end
 		end
 		if plan.cloud then
 			warm.stop()
@@ -1209,6 +1228,13 @@ local function Composer(): Node
 			end,
 			drop_overlay = false,
 			on_send = send,
+			send_immediately = function(): boolean
+				local s = open()
+				local harness = agent() or (if s then s.harness else nil)
+				if harness ~= "codex" then return false end
+				local encoded = ComposerAtoms.encode(shared.text:get(), shared.atoms:get())
+				return GoalCommands.is_goal(harness, Invocations.encode(encoded))
+			end,
 			on_stop = function()
 				local id = session_id:peek()
 				if id then
@@ -1330,6 +1356,8 @@ local function Composer(): Node
 			notice = notice,
 			on_dismiss_notice = function()
 				own_notice:set(nil)
+				local id = session_id:peek()
+				if id then GoalErrors.clear(id) end
 			end,
 			on_notice_action = machine.wake,
 			alerts = machine.alerts,
