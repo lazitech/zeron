@@ -93,6 +93,35 @@
   Later upstream updates must follow the requested workflow below, preserving
   personal changes and inspecting the resulting diff. Do not start an upstream
   update without a user request.
+- Official `main` through `b0e62255` (v0.3.7, 1,365 commits past the prior
+  merge) was merged on 2026-12-14 while preserving personal changes. The
+  pre-merge state (local `main` at `c552ee46`, which already contained
+  `feature/statistics-dashboard` and the PDF preview) is saved as
+  `backup/personal-before-upstream-20261214-c552ee46`. The merge deliberately
+  stops before `fee8cfa1`, where upstream deletes the GPUI app (`crates/ui`)
+  in favor of the Luau-based zgx app; every personal UI feature lives in
+  `crates/ui`, so moving past it means either keeping the old app or porting
+  the personal features to zgx. That decision is the user's and still open.
+  Personal behavior moved onto upstream's new interfaces: usage/goal
+  snapshot writes go through `SessionDoc::commit`, the buffered run journal
+  keeps timestamped lines and flushes before statistics reads, the ACP
+  prewarm/`run_spawned` path still prepares the Pi context bridge, Codex
+  `/goal` probing uses `launch_executable`, Pi passes `extra_mcp`, registry
+  agents get statistics labels, and windowed/since transcript streams carry
+  session usage and goal snapshots. Validation: workspace build and
+  `cargo check --tests`, about 4,300 core library tests, 1,261 harness/engine
+  integration tests, and the Pi context Node test passed, plus an isolated
+  headless desktop launch. The known failures also fail on pristine
+  v0.3.7 or predate this merge:
+  - Four tests are environment-dependent: Antigravity command updates,
+    two Claude skill tests, and stale-journal chip recovery.
+  - `a_steer_sent_before_stop_is_cancelled_with_it` is racy upstream.
+  - `transcript_pull_request_links_open_where_settings_send_them` conflicts
+    with the personal rule that transcript clicks open in Zeron and
+    Ctrl+click opens externally.
+
+  Default cleanup freed about 40.45 GiB and retained the runnable v0.3.7
+  executable (394 MiB target directory).
 - Personal homepage appearance also includes an optional native ASCII Earth:
   real NASA land/ocean imagery with EUMETSAT clouds from Live Cloud Maps,
   three-hour cloud refreshes, a cached/bundled offline snapshot, light/dark ink,
@@ -152,7 +181,8 @@
 ### 1. 检查仓库状态与官方更新
 
 - 在 `/home/lazic/zeron` 操作，先查看当前分支、工作区状态和远程地址。
-  当前个人分支为 `feature/statistics-dashboard`。
+  当前个人开发在本地 `main`（已包含 `feature/statistics-dashboard`），
+  推送目标仍为 fork 的 `feature/statistics-dashboard`（快进）。
 - 官方远程 `origin`：`https://github.com/zeronsh/zeron.git`。
   个人远程 `fork`：`git@github.com:lazitech/zeron.git`，对应
   [lazitech/zeron](https://github.com/lazitech/zeron)。确认实际地址仍匹配后再操作。
@@ -268,9 +298,7 @@
   See the administrator-free setup in `docs/development/conda.md`.
 - For a requested visual check, activate `zeron-dev` and run `cargo run -p zeron`
   from the repository root.
-  
-  
-  
+
 ## 使用用户的 Chrome 浏览器
 
 ### 触发条件
