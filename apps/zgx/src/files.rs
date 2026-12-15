@@ -101,6 +101,17 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         let f = f.clone();
         async move { f.image(arg).await }
     });
+    let owner = crate::pdf_preview::install(cx, host);
+    let f = files.clone();
+    host.async_action("files.pdf_open", move |arg| {
+        let f = f.clone();
+        let generation = match arg.field("generation") {
+            Some(Value::Num(n)) if n.is_finite() && *n >= 0.0 && n.fract() == 0.0 => *n as u64,
+            _ => u64::MAX,
+        };
+        let opening = owner.begin(generation, text(arg.field("view")));
+        async move { f.pdf_open(arg, opening?).await }
+    });
     let f = files.clone();
     host.async_action("files.artwork", move |arg| {
         let f = f.clone();
@@ -256,8 +267,6 @@ fn local_artwork(root: &Path) -> Option<PathBuf> {
     })
 }
 
-const IMAGE_MAX: usize = 8 * 1024 * 1024;
-const IMAGE_CHUNK: usize = 384 * 1024;
 const PICTURE_MAX: usize = 24 * 1024 * 1024;
 
 fn image_dir() -> Result<std::path::PathBuf, String> {
@@ -303,21 +312,27 @@ impl PictureRead {
 }
 
 fn keep_image(hash: &str, mime: &str, bytes: &[u8]) -> Result<std::path::PathBuf, String> {
-    thread_local! {
-        static PRUNED: Cell<bool> = const { Cell::new(false) };
-    }
+    static PRUNED: std::sync::Once = std::sync::Once::new();
     let dir = image_dir()?;
-    if !PRUNED.with(|p| p.replace(true))
-        && let Ok(entries) = std::fs::read_dir(&dir)
-    {
-        let day = std::time::Duration::from_secs(24 * 60 * 60);
-        for entry in entries.flatten() {
-            let old = entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
-            if old.is_some_and(|age| age > day) {
-                let _ = std::fs::remove_file(entry.path());
+    keep_image_in(&dir, hash, mime, bytes, &PRUNED)
+}
+
+fn keep_image_in(dir: &Path, hash: &str, mime: &str, bytes: &[u8], pruned: &std::sync::Once) -> Result<PathBuf, String> {
+    use std::io::Write as _;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT_PART: AtomicU64 = AtomicU64::new(0);
+
+    pruned.call_once(|| {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            let day = Duration::from_secs(24 * 60 * 60);
+            for entry in entries.flatten() {
+                let old = entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+                if old.is_some_and(|age| age > day) {
+                    let _ = std::fs::remove_file(entry.path());
+                }
             }
         }
-    }
+    });
     let name: String = hash.chars().filter(char::is_ascii_alphanumeric).take(64).collect();
     if name.is_empty() {
         return Err("The image came back without its hash.".into());
@@ -336,11 +351,28 @@ fn keep_image(hash: &str, mime: &str, bytes: &[u8]) -> Result<std::path::PathBuf
     if std::fs::metadata(&file).is_ok_and(|m| m.len() == bytes.len() as u64) {
         return Ok(file);
     }
-    std::fs::create_dir_all(&dir).map_err(|e| format!("The image couldn't be kept: {e}"))?;
-    let part = dir.join(format!("{name}.{}.part", std::process::id()));
-    std::fs::write(&part, bytes)
-        .and_then(|_| std::fs::rename(&part, &file))
-        .map_err(|e| format!("The image couldn't be kept: {e}"))?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("The image couldn't be kept: {e}"))?;
+    let (part, mut output) = loop {
+        let serial = NEXT_PART.fetch_add(1, Ordering::Relaxed);
+        let part = dir.join(format!("{name}.{}.{serial}.part", std::process::id()));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&part) {
+            Ok(output) => break (part, output),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("The image couldn't be kept: {error}")),
+        }
+    };
+    let written = output.write_all(bytes);
+    drop(output);
+    let result = written.and_then(|_| std::fs::rename(&part, &file));
+    if let Err(error) = result {
+        let _ = std::fs::remove_file(&part);
+        // Some platforms refuse to rename over a destination another writer
+        // just installed. Only accept it if it contains the requested bytes.
+        if std::fs::read(&file).is_ok_and(|existing| existing == bytes) {
+            return Ok(file);
+        }
+        return Err(format!("The image couldn't be kept: {error}"));
+    }
     Ok(file)
 }
 
@@ -592,57 +624,55 @@ impl Files {
         ]))
     }
 
-    async fn image(&self, arg: Value) -> Result<Value, String> {
-        use base64::Engine as _;
-        let mut params = self.params(arg.field("target")).await?;
+    // The engine resolves absolute links. On an identity rejection learn the
+    // resolved checkout through the normal read, then retry the original path.
+    async fn media(&self, arg: &Value) -> Result<(String, String, Vec<u8>), String> {
+        let params = self.params(arg.field("target")).await?;
         let path = text(arg.field("path"));
         let checkout = text(arg.field("checkout"));
-        if checkout.is_empty() && !host_absolute(&path) {
-            return Err("The project's checkout isn't known.".into());
-        }
-        params.insert("path".into(), Json::String(path));
-        params.insert("expectedCheckoutId".into(), Json::String(checkout.clone()));
-        params.insert("offset".into(), json!(0));
-        params.insert("expectedContentHash".into(), Json::Null);
-        let mut bytes = Vec::new();
-        let (mut mime, mut size, mut hash) = (None::<String>, None::<u64>, None::<String>);
-        for _ in 0..=IMAGE_MAX / IMAGE_CHUNK {
-            let chunk = self.call("ReadWorkspaceImage", params.clone()).await?;
-            let this_hash = chunk["contentHash"].as_str().unwrap_or("").to_owned();
-            let this_mime = chunk["mimeType"].as_str().unwrap_or("").to_owned();
-            let this_size = chunk["size"].as_u64().unwrap_or(0);
-            let data = base64::engine::general_purpose::STANDARD
-                .decode(chunk["data"].as_str().unwrap_or(""))
-                .map_err(|_| "The image came back garbled.".to_string())?;
-            if chunk["checkoutId"].as_str().unwrap_or("") != checkout
-                || this_hash.is_empty()
-                || this_size > IMAGE_MAX as u64
-                || data.len() > IMAGE_CHUNK
-                || hash.as_ref().is_some_and(|h| *h != this_hash)
-                || mime.as_ref().is_some_and(|m| *m != this_mime)
-                || size.is_some_and(|s| s != this_size)
-            {
-                return Err("The image changed while it was read.".into());
+        let pdf = path.rsplit('.').next().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf")) && path.contains('.');
+        crate::file_media::read_preview(params, path, checkout, move |method, params| async move {
+            if !pdf {
+                return engine::get().call(method, Json::Object(params)).await.map_err(|error| {
+                    let transport = engine::outcome(&error) == "offline" || error == "timed out";
+                    crate::file_media::TransferError { message: said(error), transport }
+                });
             }
-            bytes.extend_from_slice(&data);
-            if bytes.len() as u64 > this_size {
-                return Err("The image changed while it was read.".into());
-            }
-            (mime, size, hash) = (Some(this_mime), Some(this_size), Some(this_hash));
-            if chunk["done"].as_bool().unwrap_or(false) {
-                if bytes.len() as u64 != this_size {
-                    return Err("The image changed while it was read.".into());
-                }
-                let file = keep_image(hash.as_deref().unwrap_or(""), mime.as_deref().unwrap_or(""), &bytes)?;
-                return Ok(Value::record([
-                    ("src", Value::from(file.to_string_lossy().as_ref())),
-                    ("size", num(size)),
-                ]));
-            }
-            params.insert("offset".into(), json!(chunk["nextOffset"].as_u64().unwrap_or(0)));
-            params.insert("expectedContentHash".into(), Json::String(hash.clone().unwrap_or_default()));
-        }
-        Err("The image is too large to show.".into())
+            let rpc = engine::get().connection(Duration::from_secs(180)).await.ok_or_else(|| crate::file_media::TransferError {
+                message: "offline".into(), transport: true,
+            })?;
+            rpc.call_with_timeout(method, Json::Object(params), Duration::from_secs(180)).await.map_err(|error| {
+                let transport = rpc.is_closed() || engine::outcome(&error) == "offline" || error == "timed out";
+                crate::file_media::TransferError { message: said(error), transport }
+            })
+        }).await
+    }
+
+    async fn image(&self, arg: Value) -> Result<Value, String> {
+        let (mime, hash, bytes) = self.media(&arg).await?;
+        let size = bytes.len();
+        let file = crate::pdf_preview::off_thread(move || keep_image(&hash, &mime, &bytes)).await??;
+        Ok(Value::record([
+            ("src", Value::from(file.to_string_lossy().as_ref())),
+            ("size", Value::Num(size as f64)),
+        ]))
+    }
+
+    async fn pdf_open(&self, arg: Value, opening: crate::pdf_preview::OpenGuard) -> Result<Value, String> {
+        let (_, _, bytes) = crate::pdf_preview::transfer(self.media(&arg)).await?;
+        let dir = engine::data_dir().ok_or("The PDF couldn't be kept here.")?;
+        let token = opening.token();
+        let (id, pages) = crate::pdf_preview::off_thread(move || {
+            if !token.active() { return Err("The PDF was closed.".to_string()); }
+            let result = crate::pdf_preview::open(bytes, dir)?;
+            if !token.adopt(result.0.clone()) { return Err("The PDF was closed.".to_string()); }
+            Ok(result)
+        }).await??;
+        opening.commit();
+        Ok(Value::record([
+            ("id", Value::from(id.as_str())),
+            ("pages", list(pages.into_iter().map(Value::Num).collect())),
+        ]))
     }
 
     async fn artwork(&self, arg: Value) -> Result<Value, String> {
@@ -1080,6 +1110,56 @@ fn make(root: &Path, relative: &str, dir: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::make;
+
+    #[test]
+    fn concurrent_uncached_image_writes_use_independent_temporary_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let workers = 16;
+        let barrier = std::sync::Barrier::new(workers);
+        let pruned = std::sync::Once::new();
+        let bytes = vec![42; 1024 * 1024];
+        std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..workers).map(|_| {
+                let barrier = &barrier;
+                let pruned = &pruned;
+                let bytes = &bytes;
+                let path = dir.path();
+                scope.spawn(move || {
+                    barrier.wait();
+                    super::keep_image_in(path, "same-hash", "image/png", bytes, pruned)
+                })
+            }).collect();
+            for thread in threads {
+                let path = thread.join().unwrap().unwrap();
+                assert_eq!(std::fs::read(path).unwrap(), bytes);
+            }
+        });
+        let names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, [std::ffi::OsString::from("samehash.png")]);
+    }
+
+    #[test]
+    fn image_cache_prunes_only_once_across_threads() {
+        let dir = tempfile::tempdir().unwrap();
+        let pruned = std::sync::Once::new();
+        let stale = |name: &str| {
+            let path = dir.path().join(name);
+            let file = std::fs::File::create(&path).unwrap();
+            let old = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 24 * 60 * 60);
+            file.set_times(std::fs::FileTimes::new().set_modified(old)).unwrap();
+            path
+        };
+        let before = stale("old-before");
+        std::thread::scope(|scope| {
+            scope.spawn(|| super::keep_image_in(dir.path(), "first", "image/png", b"a", &pruned).unwrap()).join().unwrap();
+        });
+        assert!(!before.exists());
+        let after = stale("old-after");
+        std::thread::scope(|scope| {
+            scope.spawn(|| super::keep_image_in(dir.path(), "second", "image/png", b"b", &pruned).unwrap()).join().unwrap();
+        });
+        assert!(after.exists(), "a second thread must not prune again");
+    }
 
     #[test]
     fn host_absolute_takes_every_devices_whole_paths() {

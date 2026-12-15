@@ -22,6 +22,9 @@ mod editor_menu;
 mod errors;
 mod favicons;
 mod files;
+mod file_media;
+mod pdf;
+mod pdf_preview;
 mod fonts;
 mod github;
 mod haptics;
@@ -164,6 +167,10 @@ fn raise_open_files() {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args().nth(1).as_deref() == Some("--pdf-render-worker") {
+        pdf::run_stdio()?;
+        return Ok(());
+    }
     #[cfg(unix)]
     raise_open_files();
     let argv: Vec<String> = std::env::args().collect();

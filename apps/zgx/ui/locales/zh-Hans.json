@@ -271,7 +271,8 @@
         "body": "其中还没有内容。"
       },
       "lines": "{n, plural, other {# 行}}",
-      "toggle_fit": "连按两下以切换适合窗口"
+      "toggle_fit": "连按两下以切换适合窗口",
+      "loading_pdf": "正在加载 PDF…"
     },
     "dropdown": {
       "placeholder": "选择…",
@@ -3667,6 +3668,19 @@
       "not_deleted": "无法删除 {name}",
       "not_revealed": "无法在{platform, select, linux {文件管理器} windows {资源管理器} other {访达}}中显示 {name}",
       "not_opened": "无法打开 {name}"
+    },
+    "pdf": {
+      "loading_page": "正在加载页面…",
+      "too_complex": "此 PDF 过大或过于复杂，无法预览。",
+      "invalid": "此 PDF 已损坏或不受支持。",
+      "encrypted": "无法预览加密或受密码保护的 PDF。",
+      "too_large": "PDF 超过 32 MiB 预览上限",
+      "timeout": "PDF 预览超时。",
+      "transfer_timeout": "PDF 传输超时，请重新打开。",
+      "start_failed": "无法启动 PDF 渲染器。",
+      "dimensions": "不支持此 PDF 的页面尺寸。",
+      "renderer_stopped": "PDF 渲染器意外停止。",
+      "unsupported": "工作区设备不支持 PDF 预览，请更新该设备上的 Zeron。"
     }
   },
   "engine": {

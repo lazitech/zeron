@@ -8,7 +8,8 @@ fonts, answers the scripts' actions, and speaks to a Zeron engine
 GitHub for Cloud.
 
 Subsystem guides: [Composer](docs/composer.md) · [Plugins](docs/plugins.md) ·
-[Templates](docs/templates.md) · [Themes](docs/themes.md) · [i18n](docs/i18n.md).
+[Templates](docs/templates.md) · [Themes](docs/themes.md) · [i18n](docs/i18n.md) ·
+[PDF previews](docs/pdf-preview.md).
 
 ## Running it
 
