@@ -86,21 +86,22 @@ test("composer place: short of room the branch gives way first, then the project
 	expect(app:error()).to_be(nil)
 end)
 
-test("composer place: the context ring shows unknown cumulative metrics until reported", function()
+test("composer place: the context ring opens a card of the numbers, as Zeron writes them", function()
 	local app = mounted()
 	app:hover("#composer-context")
 	rested(app)
-	expect(app:has("#composer-session-card")).to_be(true)
-	expect(app:text("#composer-session-input")).to_be("—")
-	expect(app:text("#composer-session-output")).to_be("—")
-	expect(app:text("#composer-session-cache")).to_be("—")
-	expect(app:has("#composer-context-used")).to_be(false)
+	expect(app:has("#composer-context-card")).to_be(true)
+	expect(app:text("#composer-context-used")).to_be("408,389 / 1,000,000 tokens")
+	expect(app:text("#composer-context-left")).to_be("591,611 tokens remaining")
+	expect(app:has('#composer-context-card >> "41%"')).to_be(true)
 	app:set_state("test_place_usage", { tokens = 1048576, window = 1000000 })
 	settle(app)
-	expect(app:text("#composer-session-input")).to_be("—")
+	expect(app:text("#composer-context-left")).to_be("0 tokens remaining")
+	expect(app:has('#composer-context-card >> "100%"')).to_be(true)
 	app:set_state("test_place_usage", { window = 200000 })
 	settle(app)
-	expect(app:text("#composer-session-output")).to_be("—")
+	expect(app:text("#composer-context-used")).to_be("200,000 token capacity")
+	expect(app:text("#composer-context-left")).to_be("Waiting for context usage")
 	expect(app:error()).to_be(nil)
 end)
 
@@ -149,7 +150,7 @@ test("composer place: the context card is framed once, its layer hugging it", fu
 		return { tonumber(x) or -1, tonumber(y) or -1, tonumber(w) or -1, tonumber(h) or -1 }
 	end
 	local layer = box('role:dialog "Tooltip"')
-	local card = box("#composer-session-card")
+	local card = box("#composer-context-card")
 	for i = 1, 4 do
 		expect(math.abs(layer[i] - card[i]) <= 0.5).to_be(true)
 	end

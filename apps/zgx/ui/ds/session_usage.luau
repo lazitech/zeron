@@ -1,7 +1,6 @@
 -- Cumulative native-session usage is independent of context occupancy.
 local locale = require("@self/locale")
 local Context = require("@self/context_usage")
-local HoverCard = require("@self/hover_card")
 
 export type Session = { input_tokens: number?, output_tokens: number?, cached_input_tokens: number? }
 export type Usage = { tokens: number?, window: number?, session: Session? }
@@ -87,21 +86,35 @@ function M.Card(props: { usage: () -> Usage? }): Node
 			ui.text { value, id = id, tabular = true, text_size = "$font.size.sm", color = "$text.primary" },
 		}
 	end
-	-- A context-only provider still gets the same three metrics, with unknowns.
-	return HoverCard.Card {
-		id = "composer-session-card",
-		p = "$space.3",
-		gap = "$space.2",
-		row("composer-session-input", locale.t("ds.composer.session.input"), function(): string
-			local s = session()
-			return M.token_value(if s then s.input_tokens else nil)
-		end),
-		row("composer-session-output", locale.t("ds.composer.session.output"), function(): string
-			local s = session()
-			return M.token_value(if s then s.output_tokens else nil)
-		end),
-		row("composer-session-cache", locale.t("ds.composer.session.cache"), function(): string
-			return M.cache_rate(session())
+	return Context.Card {
+		usage = props.usage,
+		-- Only the snapshot's presence changes the section; counter updates stay in place.
+		footer = ui.presence(function(): string?
+			return if session() ~= nil then "session" else nil
+		end, function(): Node
+			return ui.column {
+				id = "composer-session-card",
+				px = "$space.2",
+				py = "$space.2",
+				gap = "$space.2",
+				ui.text {
+					locale.t("ds.composer.session.total"),
+					text_size = "$font.size.xs",
+					weight = "$font.weight.medium",
+					color = "$text.tertiary",
+				},
+				row("composer-session-input", locale.t("ds.composer.session.input"), function(): string
+					local s = session()
+					return M.token_value(if s then s.input_tokens else nil)
+				end),
+				row("composer-session-output", locale.t("ds.composer.session.output"), function(): string
+					local s = session()
+					return M.token_value(if s then s.output_tokens else nil)
+				end),
+				row("composer-session-cache", locale.t("ds.composer.session.cache"), function(): string
+					return M.cache_rate(session())
+				end),
+			}
 		end),
 	}
 end

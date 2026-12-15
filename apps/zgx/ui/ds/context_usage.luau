@@ -61,7 +61,8 @@ local function tone(f: number): progress.Tone
 	return if f >= 0.9 then "danger" elseif f >= 0.75 then "warning" else "neutral"
 end
 
-function M.Card(props: { usage: () -> Usage? }): Node
+-- An optional footer shares this card's frame without changing its context content.
+function M.Card(props: { usage: () -> Usage?, footer: Node? }): Node
 	local usage = props.usage
 	local function fraction(): number?
 		return M.fraction(usage())
@@ -141,6 +142,7 @@ function M.Card(props: { usage: () -> Usage? }): Node
 				}),
 			},
 		},
+		props.footer,
 	}
 end
 
