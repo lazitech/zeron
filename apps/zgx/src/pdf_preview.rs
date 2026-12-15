@@ -12,6 +12,10 @@ use std::{
     time::Duration,
 };
 use zgx_script::{ScriptHost, Value};
+#[cfg(test)]
+mod reload_tests;
+mod sessions;
+pub(crate) use sessions::{Guard as OpenGuard, Owner};
 
 const PIXEL_BYTES: usize = 64 * 1024 * 1024;
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(180);
@@ -163,7 +167,16 @@ async fn deadline<T>(
     .await
 }
 
-pub fn install(cx: &mut zgx_desktop::WindowContext, host: &ScriptHost) {
+pub fn install(cx: &mut zgx_desktop::WindowContext, host: &ScriptHost) -> Arc<Owner> {
+    let owner = Owner::new(|ids| {
+        if !ids.is_empty() {
+            std::thread::spawn(move || {
+                for id in ids {
+                    close(&id);
+                }
+            });
+        }
+    });
     let scale = host.shared("files.pdf_scale", Value::Num(1.0));
     let displays = cx.window_info.displays.clone();
     let current = cx.window_info.current_display.clone();
@@ -176,8 +189,10 @@ pub fn install(cx: &mut zgx_desktop::WindowContext, host: &ScriptHost) {
         });
         scale.set(Value::Num(value));
     })));
+    let closed = owner.clone();
     cx.on_closed(move || {
         effect.borrow_mut().take();
+        closed.reset();
     });
     host.async_action("files.pdf_render", |arg| async move {
         let id = arg.field("id").map(crate::auth::text).unwrap_or_default();
@@ -204,10 +219,26 @@ pub fn install(cx: &mut zgx_desktop::WindowContext, host: &ScriptHost) {
             Value::from(file.to_string_lossy().as_ref()),
         )]))
     });
-    host.action("files.pdf_close", |arg| {
-        let id = crate::auth::text(&arg);
-        std::thread::spawn(move || close(&id));
+    let reset = owner.clone();
+    host.function("files.pdf_release_all", move |_| {
+        Value::Num(reset.reset() as f64)
     });
+    let release = owner.clone();
+    host.function("files.pdf_release", move |arg| {
+        if let Some(Value::Num(generation)) = arg.field("generation") {
+            release.release(
+                *generation as u64,
+                &arg.field("view").map(crate::auth::text).unwrap_or_default(),
+            );
+        }
+        Value::Nil
+    });
+    let close = owner.clone();
+    host.action("files.pdf_close", move |arg| {
+        let id = crate::auth::text(&arg);
+        close.close_id(&id);
+    });
+    owner
 }
 
 pub fn open(bytes: Vec<u8>, data_dir: PathBuf) -> Result<(String, Vec<f64>), String> {

@@ -1,6 +1,10 @@
 -- A session's files, as the host reaches them (src/files.rs): its folders listed one at a time, its files read, saved, made, moved and deleted, and what changes o
 
 local M = {}
+-- A fresh VM cannot hear an older VM's async completions. Invalidate its
+-- host-owned sessions before any view recovers retained document state.
+local pdf_host, generation = pcall(function() return ui.call_sync("files.pdf_release_all") end)
+M.pdf_generation = if pdf_host and type(generation) == "number" then generation else 0
 
 export type Target = { chat: string?, space: string?, device: string?, root: string? }
 
@@ -91,8 +95,14 @@ function M.image(target: Target, path: string, checkout: string): any
 	return ui.call("files.image", { target = target, path = path, checkout = checkout })
 end
 
-function M.pdf_open(target: Target, path: string, checkout: string): any
-	return ui.call("files.pdf_open", { target = target, path = path, checkout = checkout })
+function M.pdf_open(target: Target, path: string, checkout: string, view: string): any
+	return ui.call("files.pdf_open", { target = target, path = path, checkout = checkout, view = view, generation = M.pdf_generation })
+end
+
+function M.pdf_release(view: string)
+	if pdf_host then
+		ui.call_sync("files.pdf_release", { view = view, generation = M.pdf_generation })
+	end
 end
 
 function M.pdf_render(id: string, page: number, width: number, scale: number): any

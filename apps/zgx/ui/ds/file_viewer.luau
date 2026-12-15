@@ -28,6 +28,8 @@ export type Doc = {
 	pdf: { id: string, pages: { number } }?,
 	pdf_loading: boolean?,
 	pdf_request: number?,
+	pdf_generation: number?,
+	pdf_workspace: string?,
 	width: number?,
 	height: number?,
 	size: number?,

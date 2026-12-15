@@ -122,6 +122,14 @@ local view_assigned = ui.state("views", {} :: { [string]: number })
 local view_cache: { [string]: View } = {}
 local view_used: { [string]: number } = {}
 
+local function close_pdf(v: View)
+	local doc = v.doc:peek()
+	if doc and (doc.pdf or doc.pdf_loading) then
+		api.pdf_release(v.id)
+		if doc.pdf then api.pdf_close(doc.pdf.id) end
+	end
+end
+
 type Slot = {
 	revision: State<number>,
 	status: State<string>,
@@ -395,10 +403,18 @@ function M.view(w: Workspace, id: string): View
 		opening = 0,
 	}
 	if v then
+		close_pdf(v)
+		v.opening += 1
 		v.w.views[id] = nil
 	end
 	view_cache[id] = made
 	w.views[id] = made
+	local doc = made.doc:peek()
+	if doc and (doc.pdf or doc.pdf_loading) and (v ~= nil or doc.pdf_generation ~= api.pdf_generation or doc.pdf_workspace ~= w.key) then
+		-- The old VM's callbacks cannot finish this slot. Its sessions were
+		-- released at script start; recover it with this VM's request owner.
+		M.open(made, doc.path)
+	end
 	return made
 end
 
@@ -407,6 +423,7 @@ function M.release(id: string)
 	local index = view_assigned:peek()[id]
 	local doc_state = if v then v.doc elseif index then view_slots[index].doc else nil
 	local doc = if doc_state then doc_state:peek() else nil
+	api.pdf_release(id)
 	if doc and doc.pdf then
 		api.pdf_close(doc.pdf.id)
 	end
@@ -572,7 +589,14 @@ function M.load(w: Workspace, dir: string)
 		w.inflight[dir] = nil
 		if dir == "" then
 			w.listed = true
+			local switched = w.checkout ~= nil and w.checkout ~= listing.checkout
 			w.checkout = listing.checkout
+			if switched then
+				for _, v in w.views do
+					local doc = v.doc:peek()
+					if doc and (doc.pdf or doc.pdf_loading) then M.open(v, doc.path) end
+				end
+			end
 			w.can_move = listing.can_move
 			w.can_delete = listing.can_delete
 			if w.here:peek() ~= (listing.here == true) then
@@ -678,19 +702,18 @@ local function show(v: View, path: string, f: api.File, mine: number, conflict: 
 	if conflict then
 		d.conflict = true
 	end
-	local previous = v.doc:peek()
-	if previous and previous.pdf then
-		api.pdf_close(previous.pdf.id)
-	end
+	close_pdf(v)
 	local request = 0
 	if ext(path) == "pdf" then
 		request = pdf_requests:peek() + 1
 		pdf_requests:set(request)
 		d.pdf_request = request
+		d.pdf_generation = api.pdf_generation
+		d.pdf_workspace = w.key
 	end
 	v.doc:set(d)
 	if ext(path) == "pdf" then
-		api.pdf_open(w.target, path, f.checkout or ""):after(function(r: any)
+		api.pdf_open(w.target, path, f.checkout or "", v.id):after(function(r: any)
 			local now = v.doc:peek()
 			if mine ~= v.opening or not now or now.path ~= path or now.pdf_request ~= request then
 				api.pdf_close(r.id)
@@ -742,10 +765,7 @@ end
 
 function M.open(v: View, path: string?)
 	local w = v.w
-	local previous = v.doc:peek()
-	if previous and previous.pdf then
-		api.pdf_close(previous.pdf.id)
-	end
+	close_pdf(v)
 	v.opening += 1
 	local mine = v.opening
 	if not path then
@@ -754,16 +774,26 @@ function M.open(v: View, path: string?)
 	end
 	local id = w.model.by_path[path]
 	local size = if id then w.model.nodes[id].size else nil
-	v.doc:set({ path = path, state = "loading", pdf_loading = ext(path) == "pdf", size = size, absolute = absolute(w, path) })
+	local pdf = ext(path) == "pdf"
+	local request: number? = nil
+	if pdf then
+		request = pdf_requests:peek() + 1
+		pdf_requests:set(request)
+	end
+	v.doc:set({ path = path, state = "loading", pdf_loading = pdf, pdf_request = request, pdf_generation = api.pdf_generation, pdf_workspace = if pdf then w.key else nil, size = size, absolute = absolute(w, path) })
 	if w.creating[path] then
 		return
 	end
+	local function current(): boolean
+		local doc = v.doc:peek()
+		return mine == v.opening and (not pdf or (doc ~= nil and doc.pdf_request == request))
+	end
 	api.read(w.target, path):after(function(f: api.File)
-		if mine == v.opening then
+		if current() then
 			show(v, path, f, mine)
 		end
 	end, function(err: any)
-		if mine ~= v.opening then
+		if not current() then
 			return
 		end
 		local m = string.lower(message(err))
@@ -912,6 +942,11 @@ function M.apply(w: Workspace, frame: api.Frame, defer_flush: boolean?)
 				local d = v.doc:peek()
 				if d then
 					if c.kind == "renamed" and c.old_path and under(d.path, c.old_path) then
+						if d.pdf or d.pdf_loading then
+							close_pdf(v)
+							v.opening += 1
+							v.doc:set({ path = d.path, state = "gone", absolute = d.absolute })
+						end
 						v.active:set(c.path .. string.sub(d.path, #c.old_path + 1))
 					elseif c.kind == "removed" and under(d.path, c.path) then
 						if reread_seen and reread_seen[v] then
@@ -920,6 +955,10 @@ function M.apply(w: Workspace, frame: api.Frame, defer_flush: boolean?)
 						if w.dirty[d.path] and d.state == "ready" then
 							M.mark_deleted(v, d.path)
 						else
+							if d.pdf or d.pdf_loading then
+								close_pdf(v)
+								v.opening += 1
+							end
 							v.doc:set({ path = d.path, state = "gone", absolute = d.absolute })
 						end
 					elseif (c.kind == "modified" or c.kind == "created" or c.kind == "renamed") and c.path == d.path and not w.saving[d.path] then
@@ -1140,6 +1179,13 @@ function M.mark_deleted(v: View, path: string)
 		return
 	end
 	local next_doc = table.clone(d)
+	if d.pdf or d.pdf_loading then
+		close_pdf(v)
+		v.opening += 1
+		next_doc.pdf = nil
+		next_doc.pdf_loading = nil
+		next_doc.state = "gone"
+	end
 	next_doc.deleted = true
 	next_doc.conflict = nil
 	v.doc:set(next_doc)
@@ -1150,6 +1196,10 @@ function M.discard(v: View, path: string)
 	v.dirty:set(false)
 	local d = v.doc:peek()
 	if d and d.path == path then
+		if d.pdf or d.pdf_loading then
+			close_pdf(v)
+			v.opening += 1
+		end
 		v.doc:set({ path = path, state = "gone", absolute = d.absolute })
 	end
 end

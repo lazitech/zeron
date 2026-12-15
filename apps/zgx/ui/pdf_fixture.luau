@@ -8,12 +8,15 @@ local Pdf = require("@app/screens/files/pdf")
 local calls = ui.state("pdf_test_calls", "")
 local renders = ui.state("pdf_test_renders", "")
 local closed = ui.state("pdf_test_closed", "")
+local released = ui.state("pdf_test_released", "")
 local last_render_id = ui.state("pdf_test_last_render_id", "")
+local opened = ui.state("pdf_test_opened", "")
 local generation = ui.state("pdf_test_generation", 0)
 local pdf_scale = ui.state("pdf_test_scale", 1)
 api.pdf_scale = pdf_scale
 local slow_first = false
 local race_opens = 0
+local switch_opens = 0
 local function settled(value: any, err: string?): any
 	return { after = function(_, ok, fail)
 		ui.after(0, function() if err then fail({ message = err }) else ok(value) end end)
@@ -22,8 +25,9 @@ end
 api.read = function(_, path)
 	return settled({ path = path, checkout = "checkout", encoding = "binary", here = false })
 end
-api.pdf_open = function(_, path)
+api.pdf_open = function(target, path)
 	calls:set("pdf:" .. path)
+	opened:set(opened:peek() .. `;{path}@{target.root}`)
 	if path == "broken.pdf" then return settled(nil, "Encrypted PDF") end
 	local pages = { 0, 1.5, 3 }
 	if path == "long.pdf" then
@@ -32,6 +36,10 @@ api.pdf_open = function(_, path)
 	end
 	slow_first = path == "slow.pdf"
 	renders:set("")
+	if path == "switch.pdf" then
+		switch_opens += 1
+		return settled({ id = `{path}:{switch_opens}`, pages = pages })
+	end
 	if path == "reload-race.pdf" then
 		race_opens += 1
 		local id = `{path}:{race_opens}`
@@ -61,17 +69,58 @@ api.pdf_render = function(id, page, width, scale)
 	return settled({ src = "assets/favicons/zgx.png" })
 end
 api.pdf_close = function(id) closed:set(closed:peek() .. ";" .. id) end
+api.pdf_release = function(id) released:set(released:peek() .. ";" .. id) end
 api.image = function(_, path)
 	calls:set("image:" .. path)
 	return settled({ src = "assets/favicons/zgx.png" })
 end
+api.list = function()
+	return settled({ checkout = "new-checkout", can_move = true, can_delete = true, here = true, entries = {} })
+end
 local w = Workspace.get("pdf-test", { root = "/test" }, "test")
 local v = Workspace.view(w, "pdf-test")
-for _, path in { "document.pdf", "second.pdf", "long.pdf", "slow.pdf", "delayed-open.pdf", "reload-race.pdf", "broken.pdf", "render-error.pdf", "picture.png" } do
+for _, path in { "document.pdf", "second.pdf", "switch.pdf", "long.pdf", "slow.pdf", "delayed-open.pdf", "reload-race.pdf", "broken.pdf", "render-error.pdf", "picture.png" } do
 	ui.command { id = path, title = path, run = function() Workspace.open(v, path) end }
 end
+ui.command { id = "remove_pdf", title = "remove_pdf", run = function()
+	local d = v.doc:peek()
+	if d then
+		Workspace.apply(w, { n = 1, key = w.key, resync = false, changes = { { kind = "removed", path = d.path } } }, true)
+	end
+end }
+ui.command { id = "rename_pdf", title = "rename_pdf", run = function()
+	local d = v.doc:peek()
+	if d then
+		Workspace.apply(w, { n = 1, key = w.key, resync = false, changes = { { kind = "renamed", path = "second.pdf", old_path = d.path } } }, true)
+		-- The real files pane opens the active path in its effect.
+		Workspace.open(v, v.active:peek())
+	end
+end }
+ui.command { id = "discard_pdf", title = "discard_pdf", run = function()
+	local d = v.doc:peek()
+	if d then Workspace.discard(v, d.path) end
+end }
 ui.command { id = "reload_pdf", title = "reload_pdf", run = function()
 	last_render_id:set("")
+	Workspace.forget()
+	w = Workspace.get("pdf-test", { root = "/test" }, "test")
+	v = Workspace.view(w, "pdf-test")
+	generation:set(generation:peek() + 1)
+end }
+ui.command { id = "switch_workspace_pdf", title = "switch_workspace_pdf", run = function()
+	last_render_id:set("")
+	w = Workspace.get("pdf-other", { root = "/other" }, "other")
+	v = Workspace.view(w, "pdf-test")
+	generation:set(generation:peek() + 1)
+end }
+ui.command { id = "switch_checkout_pdf", title = "switch_checkout_pdf", run = function()
+	last_render_id:set("")
+	w.checkout = "old-checkout"
+	Workspace.load(w, "")
+end }
+ui.command { id = "reload_new_generation_pdf", title = "reload_new_generation_pdf", run = function()
+	last_render_id:set("")
+	api.pdf_generation += 1
 	Workspace.forget()
 	w = Workspace.get("pdf-test", { root = "/test" }, "test")
 	v = Workspace.view(w, "pdf-test")
