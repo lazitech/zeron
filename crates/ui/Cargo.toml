@@ -153,6 +153,7 @@ html5ever = "0.39"
 alacritty_terminal.workspace = true
 zeron-term.workspace = true
 base64 = "0.22"
+hayro.workspace = true
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff", "ico"] }
 usvg = "0.46"
 mermaid-rs-renderer = { version = "=0.3.1", default-features = false }
@@ -208,4 +209,4 @@ windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Di
 windows-core = "0.61"
 raw-window-handle = "0.6"
 reqwest.workspace = true
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }

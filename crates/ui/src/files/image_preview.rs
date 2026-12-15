@@ -1,5 +1,5 @@
 //! A read-only workspace image. The client resolves bytes on the owning device.
-use super::client::{FilesRequestContext, WorkspaceFilesClient};
+use super::client::WorkspaceFilesClient;
 use crate::{
     image_media::{MediaImage, decode_image, release_media},
     theme::Theme,
@@ -21,7 +21,6 @@ pub(super) fn is_image(path: &str) -> bool {
 pub(super) struct ImagePreview {
     pub focus: FocusHandle,
     path: String,
-    context: FilesRequestContext,
     client: WorkspaceFilesClient,
     generation: u64,
     task: Option<Task<()>>,
@@ -34,17 +33,11 @@ pub(super) struct ImagePreview {
 }
 
 impl ImagePreview {
-    pub fn new(
-        path: String,
-        context: FilesRequestContext,
-        client: WorkspaceFilesClient,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(path: String, client: WorkspaceFilesClient, cx: &mut Context<Self>) -> Self {
         cx.on_release(|view, cx| view.release(cx)).detach();
         let mut view = Self {
             focus: cx.focus_handle(),
             path,
-            context,
             client,
             generation: 0,
             task: None,
@@ -93,41 +86,11 @@ impl ImagePreview {
         self.error = None;
         let generation = self.generation;
         let path = self.path.clone();
-        let context = self.context.clone();
         let client = self.client.clone();
         self.task = Some(cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
             let load = async {
-                // Legacy chats and plain folders may not carry a checkout ID in
-                // synced metadata. Obtain only its identity from the owning host;
-                // no text response is retained or used to render the image.
-                // Outside files skip the probe entirely — they read by
-                // absolute path with an empty checkout id.
-                let outside = super::path_is_outside(&path);
-                let checkout = if outside {
-                    String::new()
-                } else {
-                    match context.checkout_id.clone().filter(|id| !id.is_empty()) {
-                        Some(id) => id,
-                        None => {
-                            client
-                                .read_file(zeron_proto::ReadWorkspaceFileRequest {
-                                    target: context.target.clone(),
-                                    path: path.clone(),
-                                })
-                                .await
-                                .map_err(|e| e.to_string())?
-                                .checkout_id
-                        }
-                    }
-                };
-                if checkout.is_empty() && !outside {
-                    return Err("Workspace checkout identity unavailable".into());
-                }
-                let (mime, bytes) = client
-                    .read_image(path, checkout)
-                    .await
-                    .map_err(|e| e.to_string())?;
+                let (mime, bytes) = client.read_preview(path).await.map_err(|e| e.to_string())?;
                 executor
                     .spawn(async move { decode_image(&mime, bytes) })
                     .await
@@ -243,6 +206,7 @@ impl Render for ImagePreview {
 
 #[cfg(test)]
 mod tests {
+    use super::super::client::FilesRequestContext;
     use super::*;
     #[test]
     fn recognizes_only_supported_workspace_formats() {
@@ -286,9 +250,8 @@ mod tests {
                 cwd: "/only/on/remote".into(),
                 checkout_id: Some("checkout".into()),
             };
-            let client =
-                WorkspaceFilesClient::with_transport(Arc::new(PendingTransport), context.clone());
-            ImagePreview::new("a.svg".into(), context, client, cx)
+            let client = WorkspaceFilesClient::with_transport(Arc::new(PendingTransport), context);
+            ImagePreview::new("a.svg".into(), client, cx)
         })
     }
     fn media() -> MediaImage {
@@ -406,9 +369,8 @@ mod tests {
                     cwd: "/not/on/ui/device".into(),
                     checkout_id,
                 };
-                let client =
-                    WorkspaceFilesClient::with_transport(transport.clone(), context.clone());
-                ImagePreview::new("remote.svg".into(), context, client, cx)
+                let client = WorkspaceFilesClient::with_transport(transport.clone(), context);
+                ImagePreview::new("remote.svg".into(), client, cx)
             });
             cx.run_until_parked();
             view.read_with(cx, |view, _| {
@@ -454,9 +416,9 @@ mod tests {
                             };
                             let client = WorkspaceFilesClient::with_transport(
                                 Arc::new(ImageTransport::default()),
-                                context.clone(),
+                                context,
                             );
-                            let view = ImagePreview::new("remote.svg".into(), context, client, cx);
+                            let view = ImagePreview::new("remote.svg".into(), client, cx);
                             window.focus(&view.focus, cx);
                             view
                         })

@@ -88,7 +88,11 @@ enum DaemonCommand {
 }
 
 fn main() -> anyhow::Result<()> {
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--noop-browser")) {
+    let mode = std::env::args_os().nth(1);
+    if mode.as_deref() == Some(std::ffi::OsStr::new("--pdf-render-worker")) {
+        return Ok(zeron_ui::files::pdf_worker::run_stdio()?);
+    }
+    if mode.as_deref() == Some(std::ffi::OsStr::new("--noop-browser")) {
         return Ok(());
     }
     #[cfg(windows)]

@@ -1532,14 +1532,129 @@ fn validate_workspace_search_query(query: &str) -> Result<(), WorkspaceFilesErro
     Ok(())
 }
 
+// Only PDF continuations use the cache. Offset zero always reads and hashes a
+// fresh snapshot so each open observes the current file. The byte budget is
+// shared across workspaces and the idle timeout prevents stale snapshots from
+// competing indefinitely with active transfers.
+#[cfg(unix)]
+const PDF_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
+#[cfg(unix)]
+const PDF_CACHE_IDLE: Duration = Duration::from_secs(90);
+
+#[cfg(unix)]
+#[derive(PartialEq, Eq)]
+struct PdfCacheKey {
+    root: PathBuf,
+    relative: PathBuf,
+    checkout_id: String,
+}
+
+#[cfg(unix)]
+struct PdfCacheEntry {
+    key: PdfCacheKey,
+    revision: std::fs::Metadata,
+    hash: String,
+    bytes: Arc<Box<[u8]>>,
+    last_used: Instant,
+}
+
+#[derive(Default)]
+struct PdfCache {
+    #[cfg(unix)]
+    entries: Mutex<Vec<PdfCacheEntry>>,
+    #[cfg(test)]
+    disk_reads: AtomicUsize,
+}
+
+#[cfg(unix)]
+impl PdfCache {
+    fn get(
+        &self,
+        key: &PdfCacheKey,
+        revision: &std::fs::Metadata,
+        hash: &str,
+    ) -> Option<(Arc<Box<[u8]>>, String)> {
+        let now = Instant::now();
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        entries.retain(|entry| now.duration_since(entry.last_used) < PDF_CACHE_IDLE);
+        let entry = entries.iter_mut().find(|entry| {
+            &entry.key == key
+                && entry.hash == hash
+                && same_file_revision(&entry.revision, revision)
+                && same_pdf_cache_change_time(&entry.revision, revision)
+        })?;
+        entry.last_used = now;
+        Some((entry.bytes.clone(), entry.hash.clone()))
+    }
+
+    fn insert(
+        &self,
+        key: PdfCacheKey,
+        revision: std::fs::Metadata,
+        hash: String,
+        bytes: Arc<Box<[u8]>>,
+    ) {
+        if bytes.len() > PDF_CACHE_MAX_BYTES {
+            return;
+        }
+        let now = Instant::now();
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        entries.retain(|entry| {
+            entry.key != key && now.duration_since(entry.last_used) < PDF_CACHE_IDLE
+        });
+        while entries.iter().map(|entry| entry.bytes.len()).sum::<usize>() + bytes.len()
+            > PDF_CACHE_MAX_BYTES
+        {
+            let oldest = entries
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(i, _)| i)
+                .unwrap();
+            entries.remove(oldest);
+        }
+        entries.push(PdfCacheEntry {
+            key,
+            revision,
+            hash,
+            bytes,
+            last_used: now,
+        });
+    }
+}
+
+// On Unix, a same-size rewrite whose mtime is restored still changes ctime.
+#[cfg(unix)]
+fn same_pdf_cache_change_time(before: &std::fs::Metadata, after: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    before.ctime() == after.ctime() && before.ctime_nsec() == after.ctime_nsec()
+}
+
 fn read_image_blocking(
     root: &Path,
     relative: &WorkspaceRelativePath,
     request: &zeron_proto::ReadWorkspaceImageRequest,
 ) -> Result<zeron_proto::WorkspaceImageChunk, WorkspaceFilesError> {
+    static PDF_CACHE: std::sync::OnceLock<PdfCache> = std::sync::OnceLock::new();
+    read_image_with_cache(
+        root,
+        relative,
+        request,
+        PDF_CACHE.get_or_init(PdfCache::default),
+    )
+}
+
+fn read_image_with_cache(
+    root: &Path,
+    relative: &WorkspaceRelativePath,
+    request: &zeron_proto::ReadWorkspaceImageRequest,
+    _cache: &PdfCache,
+) -> Result<zeron_proto::WorkspaceImageChunk, WorkspaceFilesError> {
     use base64::Engine as _;
     use std::io::Read;
-    use zeron_proto::{MAX_WORKSPACE_IMAGE_BYTES, WORKSPACE_IMAGE_CHUNK_BYTES};
+    use zeron_proto::{
+        MAX_WORKSPACE_IMAGE_BYTES, MAX_WORKSPACE_PDF_BYTES, WORKSPACE_IMAGE_CHUNK_BYTES,
+    };
     let mime = match relative
         .as_path()
         .extension()
@@ -1556,20 +1671,27 @@ fn read_image_blocking(
         "svg" => "image/svg+xml",
         "bmp" => "image/bmp",
         "tif" | "tiff" => "image/tiff",
+        "pdf" => "application/pdf",
         _ => {
             return Err(WorkspaceFilesError::Unsupported(
                 "Unsupported workspace image format".into(),
             ));
         }
     };
+    let (max_bytes, limit_error) = if mime == "application/pdf" {
+        (MAX_WORKSPACE_PDF_BYTES, "PDF exceeds 32 MiB preview limit")
+    } else {
+        (
+            MAX_WORKSPACE_IMAGE_BYTES,
+            "Image exceeds 8 MiB preview limit",
+        )
+    };
     if request.offset > 0 && request.expected_content_hash.is_none() {
         return Err(bad_path("Image continuation requires a content hash"));
     }
     let before = checked_file_metadata(root, relative)?;
-    if before.len() > MAX_WORKSPACE_IMAGE_BYTES as u64 {
-        return Err(WorkspaceFilesError::Unsupported(
-            "Image exceeds 8 MiB preview limit".into(),
-        ));
+    if before.len() > max_bytes as u64 {
+        return Err(WorkspaceFilesError::Unsupported(limit_error.into()));
     }
     let mut file = std::fs::File::open(root.join(relative.as_path()))
         .map_err(|e| WorkspaceFilesError::Io(e.to_string()))?;
@@ -1579,16 +1701,46 @@ fn read_image_blocking(
     if !same_file_revision(&before, &opened) {
         return Err(WorkspaceFilesError::Io("Image changed before open".into()));
     }
-    let mut bytes = Vec::new();
-    (&mut file)
-        .take(MAX_WORKSPACE_IMAGE_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| WorkspaceFilesError::Io(e.to_string()))?;
+    // Single-frame files never have a continuation. Skipping them also
+    // bounds the number of keys, even for empty or very small PDFs.
+    #[cfg(unix)]
+    let key = (mime == "application/pdf" && opened.len() > WORKSPACE_IMAGE_CHUNK_BYTES as u64)
+        .then(|| PdfCacheKey {
+            root: root.to_path_buf(),
+            relative: relative.as_path().to_path_buf(),
+            checkout_id: request.expected_checkout_id.clone(),
+        });
+    #[cfg(unix)]
+    let cached = key
+        .as_ref()
+        .filter(|_| request.offset > 0)
+        .zip(request.expected_content_hash.as_deref())
+        .and_then(|(key, hash)| _cache.get(key, &opened, hash));
+    // Windows lacks the change-time and inode checks needed for safe reuse.
+    // Re-reading and hashing each chunk preserves correctness at a performance cost.
+    #[cfg(not(unix))]
+    let cached: Option<(Arc<Box<[u8]>>, String)> = None;
+    #[cfg(unix)]
+    let from_cache = cached.is_some();
+    let (bytes, cached_hash) = if let Some((bytes, hash)) = cached {
+        (bytes, Some(hash))
+    } else {
+        let mut bytes = Vec::with_capacity(opened.len().min(max_bytes as u64) as usize);
+        #[cfg(test)]
+        if mime == "application/pdf" {
+            _cache.disk_reads.fetch_add(1, Ordering::Relaxed);
+        }
+        (&mut file)
+            .take(max_bytes as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| WorkspaceFilesError::Io(e.to_string()))?;
+        (Arc::new(bytes.into_boxed_slice()), None)
+    };
     let after = checked_file_metadata(root, relative)?;
     let handle_after = file
         .metadata()
         .map_err(|e| WorkspaceFilesError::Io(e.to_string()))?;
-    if bytes.len() > MAX_WORKSPACE_IMAGE_BYTES
+    if bytes.len() > max_bytes
         || !same_file_revision(&before, &after)
         || !same_file_revision(&opened, &handle_after)
         || bytes.len() as u64 != after.len()
@@ -1597,7 +1749,16 @@ fn read_image_blocking(
             "Image changed during read or exceeds preview limit".into(),
         ));
     }
-    let hash = hash_bytes(&bytes);
+    #[cfg(unix)]
+    if mime == "application/pdf"
+        && (!same_pdf_cache_change_time(&before, &after)
+            || !same_pdf_cache_change_time(&opened, &handle_after))
+    {
+        return Err(WorkspaceFilesError::Io(
+            "Image changed during read or exceeds preview limit".into(),
+        ));
+    }
+    let hash = cached_hash.unwrap_or_else(|| hash_bytes(&bytes));
     if request
         .expected_content_hash
         .as_ref()
@@ -1609,6 +1770,12 @@ fn read_image_blocking(
     }
     if request.offset > bytes.len() {
         return Err(bad_path("Invalid image offset"));
+    }
+    #[cfg(unix)]
+    if let Some(key) = key
+        && !from_cache
+    {
+        _cache.insert(key, after, hash.clone(), bytes.clone());
     }
     let end = request
         .offset
@@ -3790,5 +3957,73 @@ mod image_tests {
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn workspace_pdf_chunks_use_pdf_mime_and_size_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let path = WorkspaceRelativePath::file("document.PDF").unwrap();
+        std::fs::write(root.join("document.PDF"), b"%PDF-1.4\n%%EOF").unwrap();
+        let chunk = read_image_blocking(&root, &path, &request()).unwrap();
+        assert_eq!(chunk.mime_type, "application/pdf");
+        assert!(chunk.done);
+        let file = std::fs::File::create(root.join("document.PDF")).unwrap();
+        file.set_len(zeron_proto::MAX_WORKSPACE_PDF_BYTES as u64 + 1)
+            .unwrap();
+        let error = read_image_blocking(&root, &path, &request()).unwrap_err();
+        assert!(error.to_string().contains("32 MiB"));
+    }
+
+    #[test]
+    fn pdf_continuations_follow_platform_policy_and_reject_a_changed_file() {
+        use base64::Engine as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let relative = WorkspaceRelativePath::file("multi.pdf").unwrap();
+        let original = vec![0x31; WORKSPACE_IMAGE_CHUNK_BYTES * 3 + 17];
+        std::fs::write(root.join("multi.pdf"), &original).unwrap();
+        let cache = PdfCache::default();
+        let mut request = request();
+        let first = read_image_with_cache(&root, &relative, &request, &cache).unwrap();
+        let mut received = base64::engine::general_purpose::STANDARD
+            .decode(&first.data)
+            .unwrap();
+        let mut chunk = first;
+        while !chunk.done {
+            request.offset = chunk.next_offset;
+            request.expected_content_hash = Some(chunk.content_hash.clone());
+            chunk = read_image_with_cache(&root, &relative, &request, &cache).unwrap();
+            received.extend(
+                base64::engine::general_purpose::STANDARD
+                    .decode(&chunk.data)
+                    .unwrap(),
+            );
+        }
+        assert_eq!(received, original);
+        #[cfg(unix)]
+        assert_eq!(cache.disk_reads.load(Ordering::Relaxed), 1);
+        #[cfg(not(unix))]
+        assert_eq!(cache.disk_reads.load(Ordering::Relaxed), 4);
+
+        // A subsequent open refreshes the snapshot. A change after that open
+        // cannot be served from the previous cached version.
+        request.offset = 0;
+        request.expected_content_hash = None;
+        let first = read_image_with_cache(&root, &relative, &request, &cache).unwrap();
+        #[cfg(unix)]
+        assert_eq!(cache.disk_reads.load(Ordering::Relaxed), 2);
+        #[cfg(not(unix))]
+        assert_eq!(cache.disk_reads.load(Ordering::Relaxed), 5);
+        std::fs::write(root.join("multi.pdf"), vec![0x32; original.len() + 1]).unwrap();
+        request.offset = first.next_offset;
+        request.expected_content_hash = Some(first.content_hash);
+        let error = read_image_with_cache(&root, &relative, &request, &cache).unwrap_err();
+        assert!(error.to_string().contains("changed between chunks"));
+        #[cfg(unix)]
+        assert_eq!(cache.disk_reads.load(Ordering::Relaxed), 3);
+        #[cfg(not(unix))]
+        assert_eq!(cache.disk_reads.load(Ordering::Relaxed), 6);
     }
 }
