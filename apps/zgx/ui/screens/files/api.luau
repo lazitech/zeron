@@ -33,6 +33,7 @@ export type Change = { kind: string, path: string, old_path: string? }
 export type Frame = { n: number, key: string, sequence: number?, resync: boolean, changes: { Change } }
 export type Events = { [string]: number }
 
+M.pdf_scale = ui.shared("files.pdf_scale", 1)
 M.events = ui.shared("files.events", {} :: Events)
 M.git = ui.shared("files.git", {} :: { [string]: { [string]: string } })
 
@@ -88,6 +89,18 @@ end
 
 function M.image(target: Target, path: string, checkout: string): any
 	return ui.call("files.image", { target = target, path = path, checkout = checkout })
+end
+
+function M.pdf_open(target: Target, path: string, checkout: string): any
+	return ui.call("files.pdf_open", { target = target, path = path, checkout = checkout })
+end
+
+function M.pdf_render(id: string, page: number, width: number, scale: number): any
+	return ui.call("files.pdf_render", { id = id, page = page, width = width, scale = scale })
+end
+
+function M.pdf_close(id: string)
+	ui.invoke("files.pdf_close", id)
 end
 
 function M.reveal(target: Target, path: string): any

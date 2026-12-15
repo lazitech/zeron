@@ -271,7 +271,8 @@
         "body": "There's nothing in it yet."
       },
       "lines": "{n, plural, one {# line} other {# lines}}",
-      "toggle_fit": "Double-click to toggle fit"
+      "toggle_fit": "Double-click to toggle fit",
+      "loading_pdf": "Loading PDF…"
     },
     "dropdown": {
       "placeholder": "Choose…",
@@ -3667,6 +3668,19 @@
       "not_deleted": "{name} couldn't be deleted",
       "not_revealed": "{name} couldn't be shown in {platform, select, linux {File Manager} windows {Explorer} other {Finder}}",
       "not_opened": "{name} couldn't be opened"
+    },
+    "pdf": {
+      "loading_page": "Loading page…",
+      "too_complex": "This PDF is too large or complex to preview.",
+      "invalid": "This PDF is damaged or unsupported.",
+      "encrypted": "Encrypted or password-protected PDFs cannot be previewed.",
+      "too_large": "PDF exceeds 32 MiB preview limit",
+      "timeout": "PDF preview timed out.",
+      "transfer_timeout": "The PDF transfer timed out. Try opening it again.",
+      "start_failed": "Could not start the PDF renderer.",
+      "dimensions": "Unsupported PDF page dimensions.",
+      "renderer_stopped": "The PDF renderer stopped unexpectedly.",
+      "unsupported": "The workspace device does not support PDF previews. Update Zeron on that device."
     }
   },
   "engine": {

@@ -3,6 +3,7 @@
 local FileTree = require("@ds/file_tree")
 local FileViewer = require("@ds/file_viewer")
 local api = require("@app/screens/files/api")
+local pdf_messages = require("@app/screens/files/pdf_messages")
 local prefs = require("@app/screens/settings/prefs")
 
 local function shown(e: api.Entry): boolean
@@ -102,6 +103,9 @@ local function trouble(what: string, path: string, err: any, retry: boolean?): P
 end
 
 local cache: { [string]: Workspace } = {}
+-- Request identities survive module-cache resets and hot reloads, just as the
+-- document slots do. An old View's callback cannot replace a newer open.
+local pdf_requests = ui.state("pdf_requests", 0)
 
 type ViewSlot = { active: State<string?>, reveal: State<string?>, doc: State<Doc?>, dirty: State<boolean> }
 local VIEW_SLOTS = 48
@@ -400,7 +404,19 @@ end
 
 function M.release(id: string)
 	local v = view_cache[id]
+	local index = view_assigned:peek()[id]
+	local doc_state = if v then v.doc elseif index then view_slots[index].doc else nil
+	local doc = if doc_state then doc_state:peek() else nil
+	if doc and doc.pdf then
+		api.pdf_close(doc.pdf.id)
+	end
+	if doc_state and doc and (doc.pdf_loading or doc.pdf) then
+		-- A cached View may already have gone away. Clear the retained slot
+		-- too, so its pending open closes its result after the tab is closed.
+		doc_state:set(nil)
+	end
 	if v then
+		v.opening += 1
 		v.w.views[id] = nil
 		view_cache[id] = nil
 	end
@@ -634,7 +650,10 @@ end
 local function doc_from(w: Workspace, path: string, f: api.File): Doc
 	set_meta(w, path, { hash = f.hash, checkout = f.checkout, encoding = f.encoding, line_ending = f.line_ending, readonly = f.readonly })
 	local d: Doc = { path = path, state = "ready", size = f.size, absolute = absolute(w, path), status = M.git_of(w)[path] :: any }
-	if IMAGE[ext(path)] then
+	if ext(path) == "pdf" then
+		d.state = "loading"
+		d.pdf_loading = true
+	elseif IMAGE[ext(path)] then
 		if f.here and w.target.root then
 			d.image = absolute(w, path)
 		else
@@ -659,7 +678,39 @@ local function show(v: View, path: string, f: api.File, mine: number, conflict: 
 	if conflict then
 		d.conflict = true
 	end
+	local previous = v.doc:peek()
+	if previous and previous.pdf then
+		api.pdf_close(previous.pdf.id)
+	end
+	local request = 0
+	if ext(path) == "pdf" then
+		request = pdf_requests:peek() + 1
+		pdf_requests:set(request)
+		d.pdf_request = request
+	end
 	v.doc:set(d)
+	if ext(path) == "pdf" then
+		api.pdf_open(w.target, path, f.checkout or ""):after(function(r: any)
+			local now = v.doc:peek()
+			if mine ~= v.opening or not now or now.path ~= path or now.pdf_request ~= request then
+				api.pdf_close(r.id)
+				return
+			end
+			local ready = table.clone(now)
+			ready.state = "ready"
+			ready.pdf = { id = r.id, pages = r.pages }
+			v.doc:set(ready)
+		end, function(err: any)
+			local now = v.doc:peek()
+			if mine == v.opening and now and now.path == path and now.pdf_request == request then
+				local failed = table.clone(now)
+				failed.state = "error"
+				failed.error = if message(err) == "offline" then said(err) else pdf_messages.message(err)
+				v.doc:set(failed)
+			end
+		end)
+		return
+	end
 	if not (IMAGE[ext(path)] and d.state == "loading") then
 		return
 	end
@@ -691,6 +742,10 @@ end
 
 function M.open(v: View, path: string?)
 	local w = v.w
+	local previous = v.doc:peek()
+	if previous and previous.pdf then
+		api.pdf_close(previous.pdf.id)
+	end
 	v.opening += 1
 	local mine = v.opening
 	if not path then
@@ -699,7 +754,7 @@ function M.open(v: View, path: string?)
 	end
 	local id = w.model.by_path[path]
 	local size = if id then w.model.nodes[id].size else nil
-	v.doc:set({ path = path, state = "loading", size = size, absolute = absolute(w, path) })
+	v.doc:set({ path = path, state = "loading", pdf_loading = ext(path) == "pdf", size = size, absolute = absolute(w, path) })
 	if w.creating[path] then
 		return
 	end
@@ -1123,6 +1178,8 @@ M.base_name = base_name
 M.parent_of = parent_of
 
 function M.forget()
+	-- Reloads discard module caches while keeping the view slots (including
+	-- their open PDFs). Only an actual close or slot eviction releases them.
 	cache = {}
 	view_cache = {}
 end

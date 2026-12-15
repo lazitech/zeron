@@ -102,6 +102,12 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         async move { f.image(arg).await }
     });
     let f = files.clone();
+    host.async_action("files.pdf_open", move |arg| {
+        let f = f.clone();
+        async move { f.pdf_open(arg).await }
+    });
+    crate::pdf_preview::install(cx, host);
+    let f = files.clone();
     host.async_action("files.artwork", move |arg| {
         let f = f.clone();
         async move { f.artwork(arg).await }
@@ -256,8 +262,6 @@ fn local_artwork(root: &Path) -> Option<PathBuf> {
     })
 }
 
-const IMAGE_MAX: usize = 8 * 1024 * 1024;
-const IMAGE_CHUNK: usize = 384 * 1024;
 const PICTURE_MAX: usize = 24 * 1024 * 1024;
 
 fn image_dir() -> Result<std::path::PathBuf, String> {
@@ -592,57 +596,48 @@ impl Files {
         ]))
     }
 
-    async fn image(&self, arg: Value) -> Result<Value, String> {
-        use base64::Engine as _;
-        let mut params = self.params(arg.field("target")).await?;
+    // The engine resolves absolute links. On an identity rejection learn the
+    // resolved checkout through the normal read, then retry the original path.
+    async fn media(&self, arg: &Value) -> Result<(String, String, Vec<u8>), String> {
+        let params = self.params(arg.field("target")).await?;
         let path = text(arg.field("path"));
         let checkout = text(arg.field("checkout"));
-        if checkout.is_empty() && !host_absolute(&path) {
-            return Err("The project's checkout isn't known.".into());
-        }
-        params.insert("path".into(), Json::String(path));
-        params.insert("expectedCheckoutId".into(), Json::String(checkout.clone()));
-        params.insert("offset".into(), json!(0));
-        params.insert("expectedContentHash".into(), Json::Null);
-        let mut bytes = Vec::new();
-        let (mut mime, mut size, mut hash) = (None::<String>, None::<u64>, None::<String>);
-        for _ in 0..=IMAGE_MAX / IMAGE_CHUNK {
-            let chunk = self.call("ReadWorkspaceImage", params.clone()).await?;
-            let this_hash = chunk["contentHash"].as_str().unwrap_or("").to_owned();
-            let this_mime = chunk["mimeType"].as_str().unwrap_or("").to_owned();
-            let this_size = chunk["size"].as_u64().unwrap_or(0);
-            let data = base64::engine::general_purpose::STANDARD
-                .decode(chunk["data"].as_str().unwrap_or(""))
-                .map_err(|_| "The image came back garbled.".to_string())?;
-            if chunk["checkoutId"].as_str().unwrap_or("") != checkout
-                || this_hash.is_empty()
-                || this_size > IMAGE_MAX as u64
-                || data.len() > IMAGE_CHUNK
-                || hash.as_ref().is_some_and(|h| *h != this_hash)
-                || mime.as_ref().is_some_and(|m| *m != this_mime)
-                || size.is_some_and(|s| s != this_size)
-            {
-                return Err("The image changed while it was read.".into());
+        let pdf = path.rsplit('.').next().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf")) && path.contains('.');
+        crate::file_media::read_preview(params, path, checkout, move |method, params| async move {
+            if !pdf {
+                return engine::get().call(method, Json::Object(params)).await.map_err(|error| {
+                    let transport = engine::outcome(&error) == "offline" || error == "timed out";
+                    crate::file_media::TransferError { message: said(error), transport }
+                });
             }
-            bytes.extend_from_slice(&data);
-            if bytes.len() as u64 > this_size {
-                return Err("The image changed while it was read.".into());
-            }
-            (mime, size, hash) = (Some(this_mime), Some(this_size), Some(this_hash));
-            if chunk["done"].as_bool().unwrap_or(false) {
-                if bytes.len() as u64 != this_size {
-                    return Err("The image changed while it was read.".into());
-                }
-                let file = keep_image(hash.as_deref().unwrap_or(""), mime.as_deref().unwrap_or(""), &bytes)?;
-                return Ok(Value::record([
-                    ("src", Value::from(file.to_string_lossy().as_ref())),
-                    ("size", num(size)),
-                ]));
-            }
-            params.insert("offset".into(), json!(chunk["nextOffset"].as_u64().unwrap_or(0)));
-            params.insert("expectedContentHash".into(), Json::String(hash.clone().unwrap_or_default()));
-        }
-        Err("The image is too large to show.".into())
+            let rpc = engine::get().connection(Duration::from_secs(180)).await.ok_or_else(|| crate::file_media::TransferError {
+                message: "offline".into(), transport: true,
+            })?;
+            rpc.call_with_timeout(method, Json::Object(params), Duration::from_secs(180)).await.map_err(|error| {
+                let transport = rpc.is_closed() || engine::outcome(&error) == "offline" || error == "timed out";
+                crate::file_media::TransferError { message: said(error), transport }
+            })
+        }).await
+    }
+
+    async fn image(&self, arg: Value) -> Result<Value, String> {
+        let (mime, hash, bytes) = self.media(&arg).await?;
+        let size = bytes.len();
+        let file = crate::pdf_preview::off_thread(move || keep_image(&hash, &mime, &bytes)).await??;
+        Ok(Value::record([
+            ("src", Value::from(file.to_string_lossy().as_ref())),
+            ("size", Value::Num(size as f64)),
+        ]))
+    }
+
+    async fn pdf_open(&self, arg: Value) -> Result<Value, String> {
+        let (_, _, bytes) = crate::pdf_preview::transfer(self.media(&arg)).await?;
+        let dir = engine::data_dir().ok_or("The PDF couldn't be kept here.")?;
+        let (id, pages) = crate::pdf_preview::off_thread(move || crate::pdf_preview::open(bytes, dir)).await??;
+        Ok(Value::record([
+            ("id", Value::from(id.as_str())),
+            ("pages", list(pages.into_iter().map(Value::Num).collect())),
+        ]))
     }
 
     async fn artwork(&self, arg: Value) -> Result<Value, String> {

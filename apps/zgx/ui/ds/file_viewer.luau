@@ -25,6 +25,9 @@ export type Doc = {
 	state: string,
 	text: string?,
 	image: string?,
+	pdf: { id: string, pages: { number } }?,
+	pdf_loading: boolean?,
+	pdf_request: number?,
 	width: number?,
 	height: number?,
 	size: number?,
@@ -54,6 +57,7 @@ export type Props = {
 	reveal_line: State<any>?,
 	escape_hint: string?,
 	picture: ((path: string, src: string) -> string?)?,
+	pdf_view: ((pdf: { id: string, pages: { number } }) -> Node)?,
 	on_link: ((path: string, target: string) -> ())?,
 	readonly: boolean?,
 	blocks: any?,
@@ -579,8 +583,14 @@ local function component(props: Props): Node
 		if not d then
 			return "none"
 		end
+		if d.state == "loading" and d.pdf_loading then
+			return "pdf_loading"
+		end
 		if d.state ~= "ready" then
 			return d.state
+		end
+		if d.pdf and props.pdf_view then
+			return "pdf"
 		end
 		if d.image then
 			return "image"
@@ -1405,7 +1415,10 @@ local function component(props: Props): Node
 		end
 		local doc_: Doc = d
 		local name = base_name(doc_.path)
-		if k == "loading" then
+		if k == "pdf_loading" then
+			return ui.column { w_full = true, h_full = true, items = "center", justify = "center",
+				ui.text { locale.t("ds.file_viewer.loading_pdf"), color = "$text.secondary", text_size = "$font.size.sm" } }
+		elseif k == "loading" then
 			return loading()
 		elseif k == "binary" then
 			return notice(
@@ -1475,6 +1488,8 @@ local function component(props: Props): Node
 						else nil :: any,
 				}
 			)
+		elseif k == "pdf" and doc_.pdf and props.pdf_view then
+			return props.pdf_view(doc_.pdf)
 		elseif k == "image" then
 			return image_view(doc_, zoom_label, image_commands)
 		end
@@ -1590,7 +1605,7 @@ local function component(props: Props): Node
 
 	local box: { [any]: any } = {}
 	for k, v in props do
-		if k ~= "doc" and k ~= "root" and k ~= "limit" and k ~= "readonly" and k ~= "blocks" and k ~= "block_view" and k ~= "head" and k ~= "lead" and k ~= "hooks" and k ~= "drafts" and k ~= "places" and k ~= "openable" and k ~= "more_menu" and k ~= "wrap_default" and k ~= "autosave" and k ~= "code_size" and k ~= "picture" and k ~= "reveal_line" and k ~= "escape_hint" and string.sub(tostring(k), 1, 3) ~= "on_" and k ~= "children" then
+		if k ~= "doc" and k ~= "root" and k ~= "limit" and k ~= "readonly" and k ~= "blocks" and k ~= "block_view" and k ~= "head" and k ~= "lead" and k ~= "hooks" and k ~= "drafts" and k ~= "places" and k ~= "openable" and k ~= "more_menu" and k ~= "wrap_default" and k ~= "autosave" and k ~= "code_size" and k ~= "picture" and k ~= "pdf_view" and k ~= "reveal_line" and k ~= "escape_hint" and string.sub(tostring(k), 1, 3) ~= "on_" and k ~= "children" then
 			box[k] = v
 		end
 	end

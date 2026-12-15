@@ -8,6 +8,7 @@ local Workspace = require("@app/screens/files/workspace")
 local comments = require("@app/screens/files/comments")
 local prefs = require("@app/screens/settings/prefs")
 local api = require("@app/screens/files/api")
+local Pdf = require("@app/screens/files/pdf")
 local paths = require("@app/screens/files/paths")
 
 type Workspace = Workspace.Workspace
@@ -310,6 +311,7 @@ local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): 
 				end),
 			},
 			doc = v.doc,
+			pdf_view = function(pdf) return Pdf { pdf = pdf } end,
 			drafts = w.drafts,
 			places = w.places,
 			root = w.name,
