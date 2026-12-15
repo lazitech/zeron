@@ -876,7 +876,9 @@ local page: Page = {
 							checkout = checkout,
 							branch = branch,
 							branches = BRANCHES,
-							context = 0.66,
+							usage = function()
+								return { tokens = 66000, window = 100000, session = { input_tokens = 1048576, output_tokens = 5417, cached_input_tokens = 800000 } }
+							end,
 							menus_below = false,
 							focus = focus,
 							narrow = function()
