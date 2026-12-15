@@ -91,11 +91,13 @@ impl AgentIdentity {
             HarnessId::Hermes => "Hermes",
             HarnessId::Fx => "fx",
             HarnessId::Pi => "Pi",
+            HarnessId::Omp => "Oh My Pi",
             HarnessId::Opencode => "OpenCode",
             HarnessId::Antigravity => "Antigravity",
             HarnessId::Muse => "Muse Code",
             HarnessId::Mock => "Mock",
             HarnessId::Registry(agent) => agent.registry_id(),
+            HarnessId::Unrecognized(unknown) => unknown.slug(),
         };
         Self {
             id,
