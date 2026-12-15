@@ -186,6 +186,11 @@ local function ranking(kind: string): Node
 end
 
 function M.Page(): Node
+	-- This owner is recreated on each visit, even when require reuses this
+	-- module. load() keeps visits within the snapshot's cache lifetime free.
+	ui.effect(function()
+		state.load()
+	end)
 	local function ready(): boolean
 		return state.snapshot:get() ~= nil and (totals().sessions or 0) > 0
 	end

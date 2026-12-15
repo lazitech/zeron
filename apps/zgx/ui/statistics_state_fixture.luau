@@ -1,4 +1,7 @@
 -- Deferred engine replies exercise the actual cache and visit lifecycle.
+ui.theme.strict("warn")
+local ds = require("@ds")
+ds.setup()
 local api = require("@app/screens/statistics/api") :: any
 local calls = ui.state("fixture_stats_calls", {} :: {string})
 local pending: any = nil
@@ -11,11 +14,23 @@ end
 local route = require("@app/screens/shell/route")
 route.launched:set(true)
 route.make()
-local state = require("@app/screens/statistics/state")
+-- First require the state lazily from Page, under the same disposable owner
+-- as the real shell. A root-level require would hide visit-trigger bugs.
+local current: any = nil
+local function state(): any
+	if current == nil then current = require("@app/screens/statistics/state") end
+	return current
+end
 ui.command { id = "state.visit", title = "Visit", run = route.statistics }
 ui.command { id = "state.leave", title = "Leave", run = route.back }
-ui.command { id = "state.load", title = "Load", run = state.load }
-ui.command { id = "state.refresh", title = "Refresh", run = state.refresh }
+ui.command { id = "state.load", title = "Load", run = function() state().load() end }
+ui.command { id = "state.refresh", title = "Refresh", run = function() state().refresh() end }
+ui.command { id = "state.reinitialize", title = "Reinitialize statistics module", run = function()
+	-- The Luau harness cannot reload a VM. Re-run the production constructor
+	-- with keyed state intact and the old script's callbacks discarded.
+	pending = nil
+	current = require("@app/screens/statistics/controller").new()
+end }
 ui.command { id = "state.resolve", title = "Resolve", run = function()
 	local p = pending
 	pending = nil
@@ -26,4 +41,11 @@ ui.command { id = "state.reject", title = "Reject", run = function()
 	pending = nil
 	if p then p.fail({ message = "fixture error" }) end
 end }
-return ui.div { id = "state-fixture" }
+return ui.presence(function(): string
+	return route.current:get().name
+end, function(kind: string): Node
+	if kind == "statistics" then
+		return require("@app/screens/statistics").Page()
+	end
+	return ui.div { id = "state-fixture" }
+end, { w_full = true, h_full = true })
