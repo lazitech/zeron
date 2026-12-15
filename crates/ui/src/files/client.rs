@@ -222,14 +222,35 @@ impl WorkspaceFilesClient {
     }
 
     /// Legacy chats and plain folders may lack a checkout ID. Probe the owning
-    /// host for that identity only. Outside paths never need a checkout.
+    /// host for that identity only. Outside paths first read without a
+    /// checkout; one that resolves into the workspace (for example a link into
+    /// it) is rejected without one, so ask the host for the checkout it
+    /// resolved to and retry once with that identity.
     pub(super) async fn read_preview(
         &self,
         path: String,
     ) -> Result<(String, Vec<u8>), FilesClientError> {
-        let checkout = if super::path_is_outside(&path) {
-            String::new()
-        } else if let Some(id) = self
+        if super::path_is_outside(&path) {
+            let error = match self.read_image(path.clone(), String::new()).await {
+                Ok(read) => return Ok(read),
+                Err(error) if error.retryable() => return Err(error),
+                Err(error) => error,
+            };
+            let Ok(probe) = self
+                .read_file(ReadWorkspaceFileRequest {
+                    target: self.context.target.clone(),
+                    path: path.clone(),
+                })
+                .await
+            else {
+                return Err(error);
+            };
+            if probe.checkout_id.is_empty() {
+                return Err(error);
+            }
+            return self.read_image(path, probe.checkout_id).await;
+        }
+        let checkout = if let Some(id) = self
             .context
             .checkout_id
             .as_ref()
@@ -867,11 +888,18 @@ mod tests {
     struct ImageTransport {
         responses: Mutex<std::collections::VecDeque<Result<Value, RpcError>>>,
         calls: Mutex<Vec<Value>>,
+        methods: Mutex<Vec<String>>,
     }
     #[async_trait]
     impl WorkspaceFilesTransport for ImageTransport {
         async fn call(&self, method: &str, params: Value) -> Result<Value, RpcError> {
-            assert_eq!(method, methods::READ_WORKSPACE_IMAGE);
+            // Previews probe checkout identity with a file read; nothing
+            // else may reach the image transport.
+            assert!(
+                method == methods::READ_WORKSPACE_IMAGE || method == methods::READ_WORKSPACE_FILE,
+                "unexpected method {method}"
+            );
+            self.methods.lock().unwrap().push(method.to_string());
             self.calls.lock().unwrap().push(params);
             self.responses
                 .lock()
@@ -889,6 +917,7 @@ mod tests {
         let transport = Arc::new(ImageTransport {
             responses: Mutex::new(responses.into()),
             calls: Mutex::new(Vec::new()),
+            methods: Mutex::new(Vec::new()),
         });
         let client = WorkspaceFilesClient {
             transport: transport.clone(),
@@ -1022,6 +1051,78 @@ mod tests {
                 .is_err()
         );
         assert!(transport.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn outside_preview_retries_with_the_checkout_a_linked_path_resolves_to() {
+        let probe = |checkout: &str| {
+            serde_json::to_value(zeron_proto::WorkspaceFileText {
+                checkout_id: checkout.into(),
+                path: "/tmp/linked.png".into(),
+                text: None,
+                content_hash: None,
+                size: 4,
+                modified_at: None,
+                encoding: zeron_proto::WorkspaceTextEncoding::Binary,
+                line_ending: None,
+                read_only_reason: Some(zeron_proto::WorkspaceReadOnlyReason::Binary),
+                truncated: false,
+            })
+            .unwrap()
+        };
+        let rejected = || {
+            Err(RpcError::Failed(
+                "Workspace changed before image read".into(),
+            ))
+        };
+
+        // A genuinely outside file reads once, without a checkout or probe.
+        let mut outside = image_chunk(b"abcd", 4, true);
+        outside["checkoutId"] = "".into();
+        let (client, transport) = image_client(vec![Ok(outside)]);
+        assert_eq!(
+            client
+                .read_preview("/tmp/outside.png".into())
+                .await
+                .unwrap()
+                .1,
+            b"abcd"
+        );
+        assert_eq!(
+            *transport.methods.lock().unwrap(),
+            [methods::READ_WORKSPACE_IMAGE]
+        );
+
+        // A link into the workspace is rejected without a checkout, so the
+        // client learns the resolved checkout and retries once with it.
+        let (client, transport) = image_client(vec![
+            rejected(),
+            Ok(probe("checkout")),
+            Ok(image_chunk(b"abcd", 4, true)),
+        ]);
+        assert_eq!(
+            client
+                .read_preview("/tmp/linked.png".into())
+                .await
+                .unwrap()
+                .1,
+            b"abcd"
+        );
+        let calls = transport.calls.lock().unwrap();
+        assert_eq!(calls[0]["expectedCheckoutId"], "");
+        assert_eq!(calls[2]["expectedCheckoutId"], "checkout");
+        assert_eq!(calls[2]["path"], "/tmp/linked.png");
+        drop(calls);
+
+        // An outside failure whose probe finds no checkout keeps its error and
+        // is not retried.
+        let (client, transport) = image_client(vec![rejected(), Ok(probe(""))]);
+        let error = client
+            .read_preview("/tmp/missing.png".into())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("Workspace changed"), "{error}");
+        assert_eq!(transport.calls.lock().unwrap().len(), 2);
     }
 
     #[tokio::test]
