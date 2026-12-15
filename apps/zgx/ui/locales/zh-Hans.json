@@ -1184,6 +1184,15 @@
         "blocked": "受阻",
         "error": "错误",
         "interrupted": "已中断"
+      },
+      "result_status": {
+        "passed": "已通过",
+        "failed": "失败",
+        "needs_changes": "需要更改",
+        "tests_failed": "失败",
+        "tests_unverified": "未验证",
+        "running": "运行中",
+        "skipped": "已跳过"
       }
     }
   },

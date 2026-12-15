@@ -123,6 +123,26 @@ test("worker words follow Chinese locale", function()
 	expect(tostring(app:state("worker_tooltip_summary"))).to_contain("无更改 · Astra · 第 1 次尝试")
 end)
 
+test("worker result statuses translate in Chinese and keep unknown values", function()
+	local app = open()
+	app:command("workers_chinese")
+	local function tooltip(tests: string, review: string): string
+		app:set_state("chat.codex_flow.rows", {
+			{ key = "running", title = "results", phase = "working", card = { role = "sol", attempts = 1, testStatus = tests, reviewStatus = review } },
+		})
+		app:frames(10)
+		return tostring(app:state("worker_tooltip"))
+	end
+	for _, result in {
+		{ "passed", "已通过" }, { "failed", "失败" }, { "needs_changes", "需要更改" },
+		{ "tests_failed", "失败" }, { "tests_unverified", "未验证" },
+		{ "running", "运行中" }, { "skipped", "已跳过" },
+	} do
+		expect(tooltip(result[1], result[1])).to_contain(`测试 {result[2]} · 审查 {result[2]}`)
+	end
+	expect(tooltip("future_test_status", "future_review_status")).to_contain("测试 future_test_status · 审查 future_review_status")
+end)
+
 test("a recorded worker opens a read-only lane tab", function()
 	local app = open()
 	app:command("workers")

@@ -1184,6 +1184,15 @@
         "blocked": "Blocked",
         "error": "Error",
         "interrupted": "Interrupted"
+      },
+      "result_status": {
+        "passed": "passed",
+        "failed": "failed",
+        "needs_changes": "needs changes",
+        "tests_failed": "tests failed",
+        "tests_unverified": "tests unverified",
+        "running": "running",
+        "skipped": "skipped"
       }
     }
   },

@@ -48,6 +48,15 @@ local function clean(value: any): string
 	return text
 end
 
+local result_statuses: { [string]: boolean } = {
+	passed = true, failed = true, needs_changes = true, tests_failed = true,
+	tests_unverified = true, running = true, skipped = true,
+}
+
+local function result_status(value: string): string
+	return if result_statuses[value] then locale.s(`ds.codex_workers.result_status.{value}`) else value
+end
+
 function M.tooltip(row: any): string
 	local heading = M.phase(row.phase)
 	local card = row.card
@@ -69,8 +78,8 @@ function M.tooltip(row: any): string
 		table.insert(lines, locale.s("ds.codex_workers.findings", { n = card.findings }))
 	else
 		local results = {}
-		if card.testStatus then table.insert(results, locale.s("ds.codex_workers.tests", { status = string.gsub(card.testStatus, "_", " ") })) end
-		if card.reviewStatus then table.insert(results, locale.s("ds.codex_workers.review", { status = string.gsub(card.reviewStatus, "_", " ") })) end
+		if card.testStatus then table.insert(results, locale.s("ds.codex_workers.tests", { status = result_status(card.testStatus) })) end
+		if card.reviewStatus then table.insert(results, locale.s("ds.codex_workers.review", { status = result_status(card.reviewStatus) })) end
 		if #results > 0 then table.insert(lines, table.concat(results, " · ")) end
 	end
 	if card.branch then table.insert(lines, clean(card.branch)) end
