@@ -1533,7 +1533,7 @@ M.Sidebar = ui.component(function(props: Props): Node
 		end,
 		notice = if props.island
 			then nil
-			else ui.column { w_full = true, gap = "$zeron.list.gap", project_filter(), filter_notice() },
+			else ui.column { w_full = true, gap = "$zeron.list.gap", require("@app/screens/statistics/navigation").Entry(), project_filter(), filter_notice() },
 		tip = if props.island then nil else foot_notes(),
 		offset = if props.island then nil else shared.offset,
 		folded = if props.island then nil else shared.folded,

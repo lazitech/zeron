@@ -12,6 +12,7 @@ export type Choice = { value: string, label: string, hue: string?, src: string?,
 
 local ROUTES = {
 	home = "/",
+	statistics = "/statistics",
 	session = "/session/:id",
 	settings = "/settings/:page",
 	plugin = "/plugin/:plugin/:page",
@@ -21,6 +22,9 @@ local router: any = nil
 local made = ui.state("shell_route_made", 0)
 
 local function parse(path: string): Route
+	if path == "/statistics" then
+		return { name = "statistics", params = {}, path = path }
+	end
 	local id = string.match(path, "^/session/([^/]+)$")
 	if id then
 		return { name = "session", params = { id = id }, path = path }
@@ -214,6 +218,8 @@ local where = steady(function(): Current
 		return { name = "settings", page = r.params.page }
 	elseif r.name == "plugin" then
 		return { name = "plugin", plugin = r.params.plugin, page = r.params.page }
+	elseif r.name == "statistics" then
+		return { name = "statistics" }
 	end
 	local p = chosen:get()
 	if p and p ~= "none" and sessions.state:get() == "ready" and not project_of(p) then
@@ -511,6 +517,12 @@ local function reopened(): string
 	local list: any = (require :: any)("@app/screens/shell/settings")
 	local shown = settings_page:peek()
 	return if shown and list.page(shown) then shown else "general"
+end
+
+function M.statistics()
+	if at().name ~= "statistics" then
+		go("statistics")
+	end
 end
 
 function M.settings(page: string?)
