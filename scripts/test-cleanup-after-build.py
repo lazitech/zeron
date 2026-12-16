@@ -147,6 +147,74 @@ class CleanupTests(unittest.TestCase):
         after = {str(p.relative_to(self.root)): (p.lstat().st_ino, p.lstat().st_size) for p in self.root.rglob("*")}
         self.assertEqual(before, after)
 
+    def snapshot(self):
+        result = {}
+        for path in self.root.rglob("*"):
+            metadata = path.lstat()
+            content = (os.readlink(path) if path.is_symlink() else
+                       hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None)
+            result[str(path.relative_to(self.root))] = (metadata.st_ino, metadata.st_mode, content)
+        return result
+
+    def test_launcher_into_deleted_target_is_refused_without_changes(self):
+        launcher = self.home / ".local/bin/zeron"
+        launcher.parent.mkdir(parents=True)
+        for target in (self.target, self.zgx_target):
+            executable = target / "debug/zeron"
+            shutil.copy2(self.stage / "zeron", executable)
+            # Follow an intermediate relative symlink as well as the launcher.
+            intermediate = self.home / "old-app"
+            intermediate.symlink_to(executable)
+            launcher.symlink_to("../../old-app")
+            for arguments in ((), ("--dry-run",), ("--keep-rust",)):
+                with self.subTest(target=target, arguments=arguments):
+                    before = self.snapshot()
+                    result = self.run_clean(*arguments, expected=1)
+                    self.assertEqual(self.snapshot(), before)
+                    for text in (str(launcher), str(executable), "Preserve the GPUI executable",
+                                 "rollback", "repoint the launcher", "docs/development/conda.md"):
+                        self.assertIn(text, result.stderr)
+            launcher.unlink()
+            intermediate.unlink()
+
+    def test_launcher_into_kept_package_is_allowed_and_summarized(self):
+        root = self.home / ".local/share/zeron-app"
+        self.package(root / "0.0.0")
+        (root / "current").symlink_to("0.0.0")
+        launcher = self.home / ".local/bin/zeron"
+        launcher.parent.mkdir(parents=True)
+        launcher.symlink_to(root / "current/zeron")
+        before = self.snapshot()
+        result = self.run_clean("--dry-run")
+        self.assertEqual(self.snapshot(), before)
+        self.assertIn(f"Launcher: {launcher} -> {root / '0.0.0/zeron'}", result.stdout)
+        self.run_clean()
+        self.assertTrue(launcher.is_file())
+        self.assertFalse(self.stage.exists())
+
+    def test_custom_launcher_into_kept_stage_is_allowed(self):
+        launcher = self.root / "custom-launcher"
+        launcher.symlink_to(self.stage / "zeron")
+        result = self.run_clean("--launcher", str(launcher))
+        self.assertIn(f"Launcher: {launcher} -> {self.stage / 'zeron'}", result.stdout)
+        self.assertTrue(launcher.is_file())
+
+    def test_custom_launcher_into_deleted_target_is_refused(self):
+        executable = self.target / "debug/deps/zeron"
+        shutil.copy2(self.stage / "zeron", executable)
+        launcher = self.root / "custom-launcher"
+        launcher.symlink_to(executable)
+        before = self.snapshot()
+        self.run_clean("--launcher", str(launcher), expected=1)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_missing_launcher_is_allowed(self):
+        launcher = self.root / "missing-launcher"
+        result = self.run_clean("--launcher", str(launcher))
+        self.assertIn(f"Launcher: {launcher} -> (missing)", result.stdout)
+        self.assertTrue((self.stage / "zeron").is_file())
+        self.assertFalse((self.target / "debug/deps").exists())
+
     def test_invalid_manifest_stops_before_deletion(self):
         (self.stage / "ui/app.luau").write_text("corrupt")
         self.run_clean(expected=1)

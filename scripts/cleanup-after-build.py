@@ -76,6 +76,24 @@ def check_runtime(binary, deletions):
             )
 
 
+def check_launcher(launcher, package, deletions):
+    if not launcher.exists():
+        return None
+    resolved = launcher.resolve()
+    if resolved != package / "zeron":
+        for deletion in deletions:
+            require(
+                resolved != deletion and not resolved.is_relative_to(deletion),
+                f"Refusing cleanup: launcher {launcher} resolves to {resolved}, "
+                f"which would be removed ({deletion}). Preserve the GPUI executable "
+                "outside both target directories for rollback (for example "
+                "~/.local/share/zeron-gpui/zeron), then repoint the launcher to "
+                "that saved binary or the kept zgx package's zeron before retrying. "
+                "See docs/development/conda.md for the preserve/rollback steps.",
+            )
+    return resolved
+
+
 @contextlib.contextmanager
 def exclusive_locks(paths):
     descriptors = []
@@ -223,6 +241,8 @@ def clean(args):
             real = deletion.resolve()
             require(package != real and not package.is_relative_to(real),
                     f"Kept package is inside a cleanup path: {deletion}")
+    launcher = Path(args.launcher).expanduser().absolute()
+    launcher_target = check_launcher(launcher, package, deletions)
     versions = {binary: version(binary) for binary in binaries}
     for binary in binaries:
         check_runtime(binary, deletions)
@@ -231,6 +251,7 @@ def clean(args):
     check_rust_processes(prefix)
 
     print(f"Keep {source_kind} package: {package} (zeron {expected['version']}, engine {expected['engine_version']})")
+    print(f"Launcher: {launcher} -> {launcher_target if launcher_target is not None else '(missing)'}")
     if not args.keep_debug_symbols:
         print("Remove DWARF debug symbols from the kept executables.")
     print("Remove build caches and tools:")
@@ -245,6 +266,7 @@ def clean(args):
     if source_kind == "installed" and not any(package.is_relative_to(root) for root in roots):
         roots.append(package)
     with exclusive_locks(locks), contextlib.ExitStack() as stack:
+        check_launcher(launcher, package, deletions)
         check_rust_processes(prefix)
         require(_package.verify_package(package) == expected, "Package changed during cleanup.")
         before = allocated_bytes(roots)
@@ -286,6 +308,7 @@ def main():
     parser.add_argument("--keep-debug-symbols", action="store_true", help="Keep the executable's debug symbols.")
     parser.add_argument("--dev-prefix", type=Path, help="Explicit envs/zeron-dev path instead of the active/default environment.")
     parser.add_argument("--install-dir", default=Path.home() / ".local/share/zeron-app", type=Path, help="Installation root containing current (default: ~/.local/share/zeron-app).")
+    parser.add_argument("--launcher", default=Path.home() / ".local/bin/zeron", type=Path, help="Launcher to protect from deletion (default: ~/.local/bin/zeron).")
     args = parser.parse_args()
     try:
         clean(args)
