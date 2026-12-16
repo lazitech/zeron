@@ -12,6 +12,17 @@ local function button_node(app: any, title: string): string
 	return ""
 end
 
+test("Wallpaper library: mounting with an interrupted loading status starts a fresh scan", function()
+	local app = mount("wallpaper_library_interrupted_fixture.luau")
+	app:resize(800, 600)
+	app:frames(5)
+	expect(app:state("library_fixture_calls")).to_equal({ "wallpaper.library" })
+	expect(app:state("wallpaper_library_status")).to_be("ready")
+	expect(app:has('role:button "Choose First moon"')).to_be(true)
+	expect(app:has('role:button "Choose Second moon"')).to_be(true)
+	expect(app:error()).to_be_nil()
+end)
+
 test("Wallpaper library: lists images, marks the active choice and applies another", function()
 	local app = gallery()
 	expect(app:has('role:button "Choose First moon"')).to_be(true)

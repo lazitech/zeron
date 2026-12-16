@@ -111,7 +111,12 @@ function M.view(): Node
 		title = ui.t("settings.appearance.library.title"),
 		ui.column {
 			w_full = true, gap = "$space.3", px = ds.Settings.inset(),
-			on_mount = function() if M.status:peek() == "" then M.refresh() end end,
+			on_mount = function()
+				local status = M.status:peek()
+				-- Keyed status survives reload, but its callback does not. Only this
+				-- module's generation proves that a scan has actually been started.
+				if status == "" or (status == "loading" and generation == 0) then M.refresh() end
+			end,
 			ui.row {
 				w_full = true, items = "center", gap = "$space.2",
 				ui.column {

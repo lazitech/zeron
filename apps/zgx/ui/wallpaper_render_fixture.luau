@@ -6,11 +6,13 @@ ui.persist("wallpaper_library_migrated", true)
 local host = require("@app/screens/settings/host") :: any
 local appearance = require("@app/screens/shell/appearance")
 local drawn = ui.state("render_fixture_drawn", {} :: { any })
+local requests = ui.state("render_fixture_requests", 0)
 local done: ((any) -> ())? = nil
 local failed: ((any) -> ())? = nil
 local limit = 4096
 host.call = function(name: string, arg: any): any
 	if name == "wallpaper.render" then
+		requests:add(1)
 		limit = if arg.effect == "none" then 4096 else 2048
 		return { after = function(_self: any, ok: (any) -> (), bad: (any) -> ()) done, failed = ok, bad end }
 	end
