@@ -24,6 +24,10 @@ M.effect = ui.persist("shell_wallpaper_effect", "none")
 M.plugin = ui.persist("shell_wallpaper_plugin", "")
 M.plugin_effect = ui.persist("shell_wallpaper_plugin_effect", "dither")
 M.revision = ui.state("shell_wallpaper_revision", 0)
+M.source_revision = ui.state("shell_wallpaper_source_revision", 0)
+-- A temporary background choice: the photograph and its treatment stay intact.
+M.earth_enabled = ui.persist("shell_ascii_earth", false)
+M.earth_live = ui.persist("shell_ascii_earth_live", true)
 do
 	local w = M.wallpaper:peek()
 	local id = string.match(w, "^plugin:(.+)$")
@@ -69,6 +73,7 @@ M.provider = ui.computed(function(): { id: string, name: string }?
 end)
 
 M.showing = ui.computed(function(): string
+	if M.earth_enabled:get() then return "ascii-earth" end
 	local p = M.provider:get()
 	if p then
 		return `plugin:{p.id}`
@@ -85,12 +90,14 @@ end
 
 function M.begin_choice(): number
 	M.revision:add(1)
+	M.source_revision:add(1)
 	return M.revision:peek()
 end
 
 function M.use_plugin(id: string, on: boolean)
 	M.begin_choice()
 	if on then
+		M.earth_enabled:set(false)
 		M.plugin:set(id)
 	elseif M.plugin:peek() == id then
 		M.plugin:set("")
@@ -100,9 +107,17 @@ end
 function M.choose(value: string)
 	M.begin_choice()
 	ui.batch(function()
+		M.earth_enabled:set(false)
 		M.wallpaper:set(value)
 		M.plugin:set("")
 	end)
+end
+
+function M.use_earth(on: boolean)
+	-- Supersede pending file choices, but let migration restore the saved photo
+	-- underneath this temporary override, including across reload.
+	M.revision:add(1)
+	M.earth_enabled:set(on)
 end
 
 return M

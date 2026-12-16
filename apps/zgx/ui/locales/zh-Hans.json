@@ -1460,6 +1460,19 @@
         "choose": "选择 {title}",
         "selected": "已选择",
         "terms": "壁纸 文件夹 图库 图片 月球 wallpaper folder gallery images photos lunar moon"
+      },
+      "earth": {
+        "label": "ASCII Earth",
+        "description": "使用真实陆地与卫星云图的缓慢旋转地球。",
+        "live": "实时云图更新",
+        "live_description": "每三小时刷新全球云图，离线时保留最新图像。",
+        "terms": "ASCII Earth 地球 云图 卫星 NASA EUMETSAT 实时 背景",
+        "offline": "内置卫星快照，离线也能立即显示。",
+        "bundled_retrieved": "内置快照获取时间：{time}",
+        "retrieved": "云图获取时间：{time}",
+        "unavailable": "{source} · 暂时无法更新，保留当前图像",
+        "cache_error": "{source} · 已显示实时图像，但无法保存离线缓存",
+        "attribution": "NASA / Live Cloud Maps · 包含经修改的 EUMETSAT 数据（Contains modified EUMETSAT data）"
       }
     },
     "notifications": {

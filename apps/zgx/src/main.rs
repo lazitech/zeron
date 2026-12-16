@@ -1,6 +1,8 @@
 #![cfg_attr(all(windows, feature = "beta"), windows_subsystem = "windows")]
 
 mod about;
+mod ascii_earth;
+mod ascii_earth_renderer;
 #[cfg(all(windows, feature = "beta"))]
 mod windows_install;
 mod acp_registry;

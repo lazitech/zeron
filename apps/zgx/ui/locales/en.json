@@ -1460,6 +1460,19 @@
         "choose": "Choose {title}",
         "selected": "Selected",
         "terms": "wallpaper folder gallery images photos lunar moon"
+      },
+      "earth": {
+        "label": "ASCII Earth",
+        "description": "A slowly rotating globe with real land and satellite clouds.",
+        "live": "Live cloud updates",
+        "live_description": "Refresh the global cloud map every three hours. Keeps the latest image offline.",
+        "terms": "ASCII Earth globe clouds satellite NASA EUMETSAT live background",
+        "offline": "Bundled satellite snapshot; opens instantly offline.",
+        "bundled_retrieved": "Bundled snapshot retrieved {time}",
+        "retrieved": "Cloud map retrieved {time}",
+        "unavailable": "{source} · Update unavailable; keeping this image",
+        "cache_error": "{source} · Live image available; offline cache could not be saved",
+        "attribution": "NASA / Live Cloud Maps · Contains modified EUMETSAT data"
       }
     },
     "notifications": {

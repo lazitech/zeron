@@ -25,6 +25,7 @@ end
 local wallpaper = require("@app/screens/settings/wallpaper")
 local migration = require("@app/screens/settings/wallpaper_migration")
 ui.command { id = "legacy.start", title = "Start migration", run = migration.start }
+ui.command { id = "legacy.earth", title = "Enable Earth during migration", run = function() appearance.use_earth(true) end }
 ui.command { id = "legacy.none", title = "Choose none", run = function() appearance.choose("none") end }
 ui.command { id = "legacy.pick", title = "Open image picker", run = wallpaper.choose }
 ui.command { id = "legacy.cancel_picker", title = "Cancel image picker", run = function()
