@@ -167,7 +167,9 @@ return function(props: Props): Node
 			on_back = route.back,
 			on_forward = route.forward,
 			actions = actions,
-			actions_island = props.art,
+			actions_island = function(): boolean
+				return props.art() and not (props.full_glass and props.full_glass())
+			end,
 			caption_over_art = props.caption_over_art,
 			actions_width = actions_width,
 		},
