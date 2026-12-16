@@ -51,6 +51,11 @@ function M.error(err: any): string?
 	return if type(err) == "table" and type(err.message) == "string" then err.message elseif type(err) == "string" then err else nil
 end
 
+-- Recognition keeps commands out of question answers; it grants no queue bypass.
+function M.is_command(session: any, selected_harness: string?, text: string): boolean
+	return M.is_goal(selected_harness, text) or M.is_goal(if session then session.harness else nil, text)
+end
+
 function M.immediate(session: any, harness: string?, text: string): boolean
 	return M.is_goal(harness, text)
 		and (not session or session.running ~= true or session.harness == "codex")

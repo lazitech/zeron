@@ -106,6 +106,7 @@ export type Props = {
 	reach: State<string?>?,
 	reach_default: (() -> string?)?,
 	on_send: ((text: string) -> ())?,
+	send_as_message: (() -> boolean)?, -- route commands as messages even while a question is pending
 	send_immediately: (() -> boolean)?,
 	on_stop: (() -> ())?,
 	on_escape: (() -> boolean)?,
@@ -929,7 +930,7 @@ return ui.component(function(props: Props): Node
 		return question() ~= nil or approval() ~= nil
 	end
 	local function answering(): boolean
-		return asking() and not (props.send_immediately and props.send_immediately())
+		return asking() and not (props.send_as_message and props.send_as_message())
 	end
 	local function has_cargo(): boolean
 		return props.cargo ~= nil and #props.cargo:get() > 0

@@ -61,6 +61,10 @@ ui.command {
 }
 
 local stub = store :: any
+local answers = ui.state("goal_question_answers", {} :: { any })
+stub.answer = function(id: string, request: string, answer: any)
+	answers:push { session = id, request = request, answer = answer }
+end
 stub.send = function(req: any): any
 	calls:push(req)
 	return { after = function(_: any, ok: (any) -> (), bad: (any) -> ())

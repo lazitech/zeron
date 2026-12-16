@@ -751,7 +751,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			local req: { [string]: any } = picks()
 			local s = session:peek()
 			local native = Invocations.encode(encoded)
-			local goal = GoalCommands.is_goal(req.harness or (if s then s.harness else nil), native)
+			local goal = GoalCommands.is_command(s, req.harness, native)
 			local typed = if goal then native else Carried.settle(Invocations.encode(pack.typed), chips)
 			local prompt = if goal then typed else Carried.text(typed, pack)
 			if goal then
@@ -808,6 +808,13 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				sent = store.send(req :: any)
 			end
 			sent:after(function() end, failed)
+		end,
+		send_as_message = function(): boolean
+			local s = session:get()
+			local harness = Completions.agent_of(model:get(), s)
+			if harness ~= "codex" and (not s or s.harness ~= "codex") then return false end
+			local encoded = ComposerAtoms.encode(draft:get(), atoms:get())
+			return GoalCommands.is_command(s, harness, Invocations.encode(encoded))
 		end,
 		send_immediately = function(): boolean
 			local s = session:get()

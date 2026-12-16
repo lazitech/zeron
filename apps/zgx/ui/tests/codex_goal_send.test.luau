@@ -122,6 +122,57 @@ test("a goal with Codex picked queues behind a running Claude turn", function()
 	expect(app:error()).to_be_nil()
 end)
 
+test("a goal queues across providers without answering a pending question", function()
+	for _, providers in { { running = "claude-code", selected = "codex" }, { running = "codex", selected = "claude-code" } } do
+		local app = open()
+		app:set_state("chat.catalog", { state = "ready", harnesses = {
+			{ id = "codex", label = "Codex", mark = "codex" }, { id = "claude-code", label = "Claude", mark = "claude" },
+		}, models = {
+			{ value = "codex/test", label = "Codex test", harness = "codex" },
+			{ value = "claude-code/test", label = "Claude test", harness = "claude-code" },
+		} })
+		local session = table.clone(app:state("chat.session"))
+		session.harness, session.agent, session.model = providers.running, providers.running, `{providers.running}/test`
+		session.ask = { request = "q1", kind = "question", question = {
+			header = "Question", text = "Which branch?", options = { { value = "main", label = "main" } },
+		} }
+		app:set_state("chat.session", session)
+		app:frames(10)
+		app:set_state("chat_model", `{providers.selected}/test`)
+		app:set_state("chat.composer.chosen", { main = true })
+		app:frames(10)
+		app:type('role:textbox "Message"', "/goal pause")
+		app:frames(10)
+		expect(app:has('role:button "Queue message"')).to_be(true)
+		app:key("Enter")
+		app:frames(10)
+		local calls = app:state("goal_send_calls")
+		expect(#calls).to_be(1)
+		expect(calls[1].text).to_be("/goal pause")
+		expect(calls[1].harness).to_be(providers.selected)
+		expect(calls[1].message_id).to_be_nil()
+		expect(#app:state("goal_question_answers")).to_be(0)
+		expect(app:state("chat.session").ask.request).to_be("q1")
+		expect(app:state("chat.session").harness).to_be(providers.running)
+		expect(app:state("chat.session").running).to_be(true)
+		expect(app:state("chat.session").queue[1].id).to_be("q1")
+		expect(app:state("chat.composer.chosen").main).to_be(true)
+		expect(app:state("calls")).never.to_contain("interrupt:")
+		expect(app:state("chat.draft").tools[1].output).to_be("unfinished output")
+		-- Ordinary text still answers the same question after the command queues.
+		app:type('role:textbox "Message"', "Use main")
+		app:key("Enter")
+		app:frames(10)
+		local answers = app:state("goal_question_answers")
+		expect(#answers).to_be(1)
+		expect(answers[1].request).to_be("q1")
+		expect(answers[1].answer.text).to_be("Use main")
+		expect(answers[1].answer.values[1]).to_be("main")
+		expect(#app:state("goal_send_calls")).to_be(1)
+		expect(app:error()).to_be_nil()
+	end
+end)
+
 test("a first goal hands staged context to the created chat even when refused", function()
 	for _, refused in { false, true } do
 		local app = mount("goal_send_fixture.luau")

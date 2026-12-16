@@ -797,7 +797,7 @@ local function Composer(): Node
 		local typed, carried, raw_draft, raw_atoms = shared.take()
 		local native = Invocations.encode(ComposerAtoms.encode(raw_draft, raw_atoms))
 		local s = open()
-		local goal = GoalCommands.is_goal(agent() or (if s then s.harness else nil), native)
+		local goal = GoalCommands.is_command(s, agent(), native)
 		local pack = Carried.pack(carried, typed, text)
 		local attachments = pack.attachments
 		local words = if goal then native else Carried.settle(Invocations.encode(if pack.typed ~= "" then pack.typed else text), carried)
@@ -1238,6 +1238,13 @@ local function Composer(): Node
 			end,
 			drop_overlay = false,
 			on_send = send,
+			send_as_message = function(): boolean
+				local s = open()
+				local harness = agent()
+				if harness ~= "codex" and (not s or s.harness ~= "codex") then return false end
+				local encoded = ComposerAtoms.encode(shared.text:get(), shared.atoms:get())
+				return GoalCommands.is_command(s, harness, Invocations.encode(encoded))
+			end,
 			send_immediately = function(): boolean
 				local s = open()
 				local harness = agent() or (if s then s.harness else nil)
