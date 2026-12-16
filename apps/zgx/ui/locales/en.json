@@ -1447,6 +1447,19 @@
           "label": "Scanlines",
           "description": "Adds a pronounced horizontal display-line texture."
         }
+      },
+      "library": {
+        "folder": "Wallpaper folder",
+        "choose_folder": "Choose folder",
+        "refresh": "Refresh",
+        "title": "Wallpaper library",
+        "empty": "No supported images in this folder.",
+        "loading": "Loading wallpapers…",
+        "failed": "Unable to load the wallpaper folder.",
+        "source": "Source",
+        "choose": "Choose {title}",
+        "selected": "Selected",
+        "terms": "wallpaper folder gallery images photos lunar moon"
       }
     },
     "notifications": {

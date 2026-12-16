@@ -3,6 +3,7 @@
 local ds = require("@ds")
 local appearance = require("@app/screens/shell/appearance")
 local host = require("@app/screens/settings/host")
+local preview = require("@app/screens/settings/wallpaper_preview")
 
 local M = {}
 
@@ -28,12 +29,14 @@ function M.problem_text(): string
 end
 
 function M.missing(): boolean
-	local image = appearance.image:get()
-	if image == nil then
-		return false
+	return preview.missing()
+end
+
+function M.forget_unused(path: string)
+	local current = appearance.image:peek()
+	if not current or current.path ~= path then
+		host.invoke("wallpaper.forget", { path = path })
 	end
-	local ok, w = pcall(ui.image_size, image.path)
-	return not ok or w == nil
 end
 
 function M.choose()
@@ -45,17 +48,23 @@ function M.choose()
 		if not f then
 			return
 		end
+		local request = appearance.begin_choice()
 		host.call("wallpaper.keep", { path = f.path }):after(function(kept: any)
+			if request ~= appearance.revision:peek() then
+				M.forget_unused(kept.path)
+				return
+			end
 			local was = appearance.image:peek()
 			ui.batch(function()
 				M.problem:set("")
-				appearance.image:set({ path = kept.path, name = kept.name, w = kept.w, h = kept.h, x = 0.5, y = 0.5, zoom = 1 })
+				appearance.image:set({ path = kept.path, name = kept.name, source = f.path, w = kept.w, h = kept.h, x = 0.5, y = 0.5, zoom = 1 })
 				appearance.choose("image")
 			end)
 			if was and was.path ~= kept.path then
 				host.invoke("wallpaper.forget", { path = was.path })
 			end
 		end, function(err: any)
+			if request ~= appearance.revision:peek() then return end
 			local word = if type(err) == "table" then err.message else nil
 			M.problem:set(if word == "invalid" then "settings.appearance.wallpaper.unsupported" else "settings.appearance.wallpaper.couldnt_keep")
 		end)
@@ -63,6 +72,7 @@ function M.choose()
 end
 
 function M.remove()
+	appearance.begin_choice()
 	local was = appearance.image:peek()
 	ui.batch(function()
 		M.problem:set("")
@@ -91,6 +101,7 @@ function M.adjust()
 end
 
 function M.keep_adjustment()
+	appearance.begin_choice()
 	local image = appearance.image:peek()
 	if image then
 		local d = M.draft:peek()

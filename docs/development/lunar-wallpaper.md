@@ -82,3 +82,39 @@ To open the gallery directly, also set `ZERON_LUNAR_GALLERY=1` and
 `ZERON_OPEN_ROUTE=settings/appearance`.
 
 Native captures are in [the screenshot directory](../screenshots/lunar-wallpaper/README.md).
+
+## zgx implementation
+
+The default zgx template uses `screens/settings/wallpaper_library.luau` for
+the folder and gallery, backed by asynchronous actions in
+`apps/zgx/src/wallpaper_library.rs`. Scans are bounded to 48 valid images;
+malformed or unsupported manifests fall back to ordinary folder scanning.
+Imports retain a managed source, while previews and 4096/2048-pixel render
+copies live in the current engine profile's cache. Source identity, file size,
+modification time and resolution form each cache key. Images are never enlarged.
+Animated GIF and WebP images that fit the active treatment's limit retain their
+animation; larger animated images use a bounded first-frame image. Filtered
+effects may show a static frame if the renderer cannot animate that effect.
+
+The homepage, selected-image thumbnail and adjustment preview share the same
+bounded preparation result. Missing-image warnings use a background file-open
+check, independently of decoding. The 24 MiB limit applies only to new imports;
+existing managed wallpapers retain the prior 64 MiB source allowance, including
+when migrating from the old app. A pending or failed render never falls back to
+the full original.
+
+`screens/shell/homepage_wallpaper.luau` draws the photograph behind the shell.
+Its title strip spans the window and its sidebar starts below that strip,
+following the sidebar's animated width. Both use the composer's fill and
+border, with 16px backdrop blur (or its solid material when transparency is
+disabled). Leaving home unmounts these glass surfaces immediately. Plugin
+wallpapers retain their existing page rendering and effects.
+
+A one-time migration reads only `ui-settings.json` in the current engine
+profile. It preserves the old image, framing, source, folder and effect when
+no zgx wallpaper has been selected, and skips an enabled ASCII Earth.
+Staging builds never reach into the production profile to find this setting.
+
+Host tests generate images in temporary directories. Luau fixtures generate
+in-memory bitmaps and mock the host; `Wallpaper library:` and `Lunar wallpaper:`
+are the focused UI test filters. These tests never scan the user's collection.

@@ -26,7 +26,8 @@ const ENGINE_METHODS: &[&str] = &[
     "SetViewportFocus",
 ];
 
-pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
+pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
+    crate::wallpaper_library::install(host, cx.dialogs.clone());
     host.async_action("account.me", |_| { let allowed = crate::plugins::preview::refuse("account.me"); async move { allowed?; me("GET", None).await } });
     host.async_action("account.rename", |name| {
         let body = json!({ "name": text(&name) });
@@ -228,7 +229,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
                 return Err("invalid".to_string());
             }
             let dir = engine::data_dir().ok_or("failed")?.join(WALLPAPER_DIR);
-            let kept = off_thread(move || keep_wallpaper(&path, &dir, screen_pixels())).await.ok_or("failed")??;
+            let kept = off_thread(move || keep_wallpaper(&path, &dir, None)).await.ok_or("failed")??;
             Ok(Value::record([
                 ("path", Value::from(kept.path.as_str())),
                 ("name", Value::from(kept.name.as_str())),
@@ -240,7 +241,7 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     host.action("wallpaper.forget", |args| {
         let path = args.field("path").map(text).unwrap_or_default();
         if let Some(dir) = engine::data_dir() {
-            forget_wallpaper(&path, &dir.join(WALLPAPER_DIR));
+            std::thread::spawn(move || forget_wallpaper(&path, &dir.join(WALLPAPER_DIR)));
         }
     });
     crate::quit_prompt::install(host);
@@ -267,29 +268,14 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     });
 }
 
-const WALLPAPER_MAX_BYTES: u64 = 64 * 1024 * 1024;
 const WALLPAPER_DIR: &str = "new-chat-backgrounds";
 
 #[derive(Debug)]
-struct KeptWallpaper {
-    path: String,
-    name: String,
-    w: u32,
-    h: u32,
-}
-
-fn screen_pixels() -> Option<(u32, u32)> {
-    #[cfg(target_os = "macos")]
-    {
-        use core_graphics::display::CGDisplay;
-        let ids = CGDisplay::active_displays().ok()?;
-        ids.into_iter()
-            .filter_map(|id| CGDisplay::new(id).display_mode())
-            .map(|mode| (mode.pixel_width() as u32, mode.pixel_height() as u32))
-            .max_by_key(|(w, h)| u64::from(*w) * u64::from(*h))
-    }
-    #[cfg(not(target_os = "macos"))]
-    None
+pub(crate) struct KeptWallpaper {
+    pub(crate) path: String,
+    pub(crate) name: String,
+    pub(crate) w: u32,
+    pub(crate) h: u32,
 }
 
 fn kept_size(w: u32, h: u32, screen: Option<(u32, u32)>) -> Option<(u32, u32)> {
@@ -298,21 +284,30 @@ fn kept_size(w: u32, h: u32, screen: Option<(u32, u32)>) -> Option<(u32, u32)> {
     (scale < 1.).then(|| (((w as f64 * scale).ceil() as u32).max(1), ((h as f64 * scale).ceil() as u32).max(1)))
 }
 
-fn keep_wallpaper(path: &str, dir: &std::path::Path, screen: Option<(u32, u32)>) -> Result<KeptWallpaper, String> {
+pub(crate) fn keep_wallpaper(path: &str, dir: &std::path::Path, screen: Option<(u32, u32)>) -> Result<KeptWallpaper, String> {
+    keep_wallpaper_with_limit(path, dir, screen, crate::wallpaper_library::IMPORT_MAX_BYTES)
+}
+
+pub(crate) fn keep_legacy_wallpaper(path: &str, dir: &std::path::Path) -> Result<KeptWallpaper, String> {
+    keep_wallpaper_with_limit(path, dir, None, crate::wallpaper_library::MAX_SOURCE_BYTES)
+}
+
+fn keep_wallpaper_with_limit(path: &str, dir: &std::path::Path, screen: Option<(u32, u32)>, max_bytes: u64) -> Result<KeptWallpaper, String> {
     let source = std::path::Path::new(path);
     let meta = std::fs::metadata(source).map_err(|_| "not_found".to_string())?;
-    if meta.len() > WALLPAPER_MAX_BYTES {
+    if meta.len() > max_bytes {
         return Err("invalid".into());
     }
-    let bytes = std::fs::read(source).map_err(|_| "failed".to_string())?;
-    let image = zgx_gpu::assets::decode_image(&bytes).map_err(|_| "invalid".to_string())?;
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut std::io::Read::take(std::fs::File::open(source).map_err(|_| "failed")?, max_bytes + 1), &mut bytes).map_err(|_| "failed")?;
+    if bytes.len() as u64 > max_bytes { return Err("invalid".into()); }
+    let image = crate::wallpaper_library::decode(&bytes)?;
     let (mut w, mut h) = (image.width(), image.height());
     std::fs::create_dir_all(dir).map_err(|_| "failed".to_string())?;
     let mut ext = source.extension().and_then(|e| e.to_str()).filter(|e| e.chars().all(|c| c.is_ascii_alphanumeric())).unwrap_or("png").to_ascii_lowercase();
     let mut bytes = bytes;
     if let Some((nw, nh)) = kept_size(w, h, screen) {
-        let full = image::RgbaImage::from_raw(w, h, image.pixels().to_vec()).ok_or("invalid")?;
-        let small = image::imageops::resize(&full, nw, nh, image::imageops::FilterType::CatmullRom);
+        let small = image::imageops::resize(&image, nw, nh, image::imageops::FilterType::CatmullRom);
         let mut png = Vec::new();
         {
             let mut encoder = png::Encoder::new(&mut png, nw, nh);

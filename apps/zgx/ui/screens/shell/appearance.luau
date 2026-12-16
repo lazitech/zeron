@@ -14,15 +14,16 @@ end)
 M.SLOT = "new-chat-background"
 M.SELECTOR = `#{M.SLOT}`
 
-export type Image = { path: string, name: string, w: number, h: number, x: number, y: number, zoom: number }
+export type Image = { path: string, name: string, w: number, h: number, x: number, y: number, zoom: number, source: string? }
 
 local EFFECTS = { none = true, dither = true, ascii = true, halftone = true, scanlines = true }
 
 M.wallpaper = ui.persist("shell_wallpaper", "none")
 M.image = ui.persist("shell_wallpaper_image", nil :: Image?)
-M.effect = ui.persist("shell_wallpaper_effect", "dither")
+M.effect = ui.persist("shell_wallpaper_effect", "none")
 M.plugin = ui.persist("shell_wallpaper_plugin", "")
 M.plugin_effect = ui.persist("shell_wallpaper_plugin_effect", "dither")
+M.revision = ui.state("shell_wallpaper_revision", 0)
 do
 	local w = M.wallpaper:peek()
 	local id = string.match(w, "^plugin:(.+)$")
@@ -82,7 +83,13 @@ function M.effect_now(): string
 	return if M.provider:get() then M.plugin_effect:get() else M.effect:get()
 end
 
+function M.begin_choice(): number
+	M.revision:add(1)
+	return M.revision:peek()
+end
+
 function M.use_plugin(id: string, on: boolean)
+	M.begin_choice()
 	if on then
 		M.plugin:set(id)
 	elseif M.plugin:peek() == id then
@@ -91,6 +98,7 @@ function M.use_plugin(id: string, on: boolean)
 end
 
 function M.choose(value: string)
+	M.begin_choice()
 	ui.batch(function()
 		M.wallpaper:set(value)
 		M.plugin:set("")

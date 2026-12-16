@@ -51,6 +51,7 @@ mod session_home;
 mod session_usage;
 mod sessions;
 mod settings;
+mod wallpaper_library;
 mod statistics;
 #[cfg(target_os = "macos")]
 mod system_sound;
@@ -2281,6 +2282,7 @@ return ui.column {
             for name in [
                 "appearance",
                 "fonts.list",
+                "wallpaper.library",
                 "settings.engine",
                 "agents.list",
                 "agents.load",

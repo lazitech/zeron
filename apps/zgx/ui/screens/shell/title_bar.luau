@@ -5,6 +5,7 @@ local route = require("@app/screens/shell/route")
 local fit = require("@app/screens/shell/fit")
 local boundary = require("@app/screens/shell/boundary")
 local locale = require("@ds/locale")
+local material = require("@ds/material")
 
 local actions_width = ui.state("shell_titlebar_actions_w", 0)
 
@@ -12,6 +13,7 @@ export type Props = {
 	collapsed: State<boolean>,
 	files: State<boolean>,
 	art: () -> boolean,
+	full_glass: (() -> boolean)?,
 	caption_over_art: boolean?,
 	panel_on_home: boolean?,
 }
@@ -147,18 +149,27 @@ return function(props: Props): Node
 		right = 0,
 		top = 0,
 		pointer_events = "none",
+		theme = function(): any
+			if not props.full_glass or not props.full_glass() then return nil end
+			return {
+				["zeron.island.tint"] = if material.see_through() then "$zeron.composer.tint" else "$zeron.composer.solid",
+				["zeron.island.blur"] = if material.see_through() then "$zeron.wallpaper.blur" else 0,
+			}
+		end,
 		ds.TitleBar {
 			collapsed = props.collapsed,
 			on_toggle = fit.toggle_sidebar,
 			island = function(): boolean
-				return props.collapsed:get() and props.art()
+				return props.collapsed:get() and props.art() and not (props.full_glass and props.full_glass())
 			end,
 			can_back = route.can_back,
 			can_forward = route.can_forward,
 			on_back = route.back,
 			on_forward = route.forward,
 			actions = actions,
-			actions_island = props.art,
+			actions_island = function(): boolean
+				return props.art() and not (props.full_glass and props.full_glass())
+			end,
 			caption_over_art = props.caption_over_art,
 			actions_width = actions_width,
 		},
