@@ -151,6 +151,7 @@ export type Props = {
 	on_pill_width: ((w: number?) -> ())?,
 
 	question: State<ask.Question?>?,
+	answer_text: State<string>?,
 	chosen: State<{ [string]: boolean }>?,
 	on_pick: ((value: string) -> ())?,
 	on_answer: ((answer: Answer) -> ())?,
@@ -930,7 +931,7 @@ return ui.component(function(props: Props): Node
 		return question() ~= nil or approval() ~= nil
 	end
 	local function answering(): boolean
-		return asking() and not (props.send_as_message and props.send_as_message())
+		return asking() and not (question() and question().followup) and not (props.send_as_message and props.send_as_message())
 	end
 	local function has_cargo(): boolean
 		return props.cargo ~= nil and #props.cargo:get() > 0
@@ -947,7 +948,8 @@ return ui.component(function(props: Props): Node
 		return n
 	end
 	local function can_answer(): boolean
-		return picked() > 0 or has_text()
+		local q = question()
+		return picked() > 0 or (if q and q.followup and props.answer_text then string.find(props.answer_text:get(), "%S") ~= nil else has_text())
 	end
 	local function answer()
 		local q = question()
@@ -963,9 +965,18 @@ return ui.component(function(props: Props): Node
 			end
 		end
 		if props.on_answer then
-			props.on_answer({ values = values, text = value:peek() })
+			props.on_answer({ values = values, text = if q.followup and props.answer_text then props.answer_text:peek() else value:peek() })
 		end
-		value:set("")
+		if not q.followup then value:set("") end
+	end
+	local function escape_question()
+		local q = question()
+		if not q then return end
+		if (q.page or 1) > 1 and props.on_back then
+			props.on_back()
+		elseif not can_answer() and props.on_close_question then
+			props.on_close_question()
+		end
 	end
 	local function send()
 		if spoken and spoken.before_send() then
@@ -1417,7 +1428,7 @@ return ui.component(function(props: Props): Node
 				shape = "pill",
 				label = function()
 					local q = question()
-					return locale.s(if q and q.pages and (q.page or 1) < q.pages then "ds.composer.next" else "ds.composer.submit")
+					return locale.s(if q and q.pages and (q.page or 1) < q.pages then "ds.composer.next" elseif q and q.followup then "ds.composer.send_answer" else "ds.composer.submit")
 				end,
 				disabled = function()
 					return not can_answer()
@@ -1426,7 +1437,7 @@ return ui.component(function(props: Props): Node
 				ui.text {
 					function()
 						local q = question()
-						return locale.s(if q and q.pages and (q.page or 1) < q.pages then "ds.composer.next" else "ds.composer.submit")
+						return locale.s(if q and q.pages and (q.page or 1) < q.pages then "ds.composer.next" elseif q and q.followup then "ds.composer.send_answer" else "ds.composer.submit")
 					end,
 				},
 			}),
@@ -1630,10 +1641,11 @@ return ui.component(function(props: Props): Node
 		right = 0,
 		top = 0,
 		w_full = true,
+		-- A new request or page is a different form; streaming retains its identity.
 		ui.presence(function(): string?
 			local q = question()
 			if q then
-				return `question:{q.text}:{q.page or 1}:{if q.multi then 1 else 0}`
+				return `question:{q.identity or q.text}:{q.page or 1}:{if q.multi then 1 else 0}`
 			elseif approval() then
 				return "approval"
 			end
@@ -1646,7 +1658,10 @@ return ui.component(function(props: Props): Node
 					question = q,
 					chosen = props.chosen or ui.use_state({} :: { [string]: boolean }),
 					on_pick = props.on_pick,
+					answer_text = if q.followup then props.answer_text else nil,
+					on_answer = answer,
 					on_close = props.on_close_question,
+					on_escape = escape_question,
 					closes_on_escape = function()
 						return (q.page or 1) <= 1 and not can_answer()
 					end,
@@ -1662,7 +1677,7 @@ return ui.component(function(props: Props): Node
 	}
 
 	local function placeholder(): string
-		if question() then
+		if question() and not question().followup then
 			return locale.s(if picked() > 0 then "ds.composer.placeholder.answer_picked" else "ds.composer.placeholder.answer")
 		elseif approval() then
 			return locale.s("ds.composer.placeholder.instead")
@@ -1940,11 +1955,7 @@ return ui.component(function(props: Props): Node
 							return true
 						end
 						if e.key == "Escape" then
-							if (q.page or 1) > 1 and props.on_back then
-								props.on_back()
-							elseif not can_answer() and props.on_close_question then
-								props.on_close_question()
-							end
+							escape_question()
 							return true
 						end
 					end
@@ -2011,7 +2022,9 @@ return ui.component(function(props: Props): Node
 			h = presented(function(g) return g.controls.trailing.height end),
 			items = "center",
 			gap = "$space.2",
-			ui.show(answering, ask_controls()),
+			ui.show(function()
+				return answering() or (question() ~= nil and question().followup == true)
+			end, ask_controls()),
 			ui.show(function()
 				return not answering()
 			end, ui.row {

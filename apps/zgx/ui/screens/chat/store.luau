@@ -39,6 +39,7 @@ export type Session = {
 	goal: { objective: string, status: string, tokens_used: number, token_budget: number?, time_used_seconds: number }?,
 	session_usage: { input_tokens: number?, output_tokens: number?, cached_input_tokens: number? }?,
 	ask: Ask?,
+	choice: any?,
 	queue: { any }?,
 	todos: { any }?,
 	tasks: { any }?,
@@ -65,6 +66,7 @@ export type Request = {
 	cwd: string?,
 	worktree: boolean?,
 	message_id: string?,
+	question_request: string?,
 }
 
 M.session = ui.shared("chat.session", nil :: Session?)

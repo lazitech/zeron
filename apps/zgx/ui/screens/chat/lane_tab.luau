@@ -256,6 +256,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 	end
 	local notice = ui.use_state(nil :: any)
 	local asks = Asks.bind {
+		choice_key = `lane:{chat}`,
 		id = function(): string?
 			return chat
 		end,
@@ -727,6 +728,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				run_command(command)
 				return
 			end
+			local message_delivered = asks.message_delivery(chat)
 			local said_quotes = quotes:peek()
 			local said_atoms = ComposerAtoms.live(atoms)
 			local encoded = ComposerAtoms.encode(text, said_atoms)
@@ -779,7 +781,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			end
 			if queued or (goal and not is_unsent) then
 				req.session, req.text = chat, prompt
-				store.send(req :: any):after(function() end, failed)
+				store.send(req :: any):after(message_delivered, failed)
 				return
 			end
 			local mid = store.new_id()
@@ -807,7 +809,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				req.session, req.text = chat, prompt
 				sent = store.send(req :: any)
 			end
-			sent:after(function() end, failed)
+			sent:after(message_delivered, failed)
 		end,
 		send_as_message = function(): boolean
 			local s = session:get()
@@ -833,6 +835,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			elseif completions then completions.enabled
 			else nil,
 		question = asks.question,
+		answer_text = asks.answer_text,
 		chosen = asks.chosen,
 		on_pick = asks.on_pick,
 		on_answer = asks.on_answer,

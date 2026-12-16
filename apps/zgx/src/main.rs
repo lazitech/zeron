@@ -9,6 +9,8 @@ mod appshots;
 mod auth;
 mod carried_settings;
 mod chat;
+mod codex_questions;
+mod text_choice;
 mod goal_snapshot;
 mod codex_flow;
 mod codex_flow_rows;

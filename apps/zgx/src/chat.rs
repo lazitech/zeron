@@ -88,12 +88,14 @@ struct Entry {
     kept_sum: std::cell::Cell<Option<u64>>,
     kept_bytes: std::cell::Cell<Option<usize>>,
     codex_dispatches: Vec<zeron_proto::codex_flow::CodexFlowDispatch>,
+    question_tail: Option<Json>,
 }
 
 impl Entry {
     fn new(json: Json) -> Self {
         Self {
             codex_dispatches: crate::codex_flow_rows::dispatches(&json),
+            question_tail: None,
             id: json["id"].as_str().unwrap_or_default().into(),
             json: Some(json),
             sum: 0,
@@ -132,6 +134,7 @@ impl Entry {
             return None;
         }
         self.codex_dispatches = self.flow_dispatches();
+        self.question_tail = self.json.as_ref().map(crate::codex_questions::compact);
         self.json.take()
     }
 
@@ -3837,7 +3840,24 @@ impl View {
             return Err("missing");
         }
         let words = req.field("text").map(text).unwrap_or_default();
-        let config = merged_config(&chat["config"], &req);
+        let question_request = req.field("question_request").map(text).filter(|s| !s.is_empty());
+        let question_kind = if let Some(request) = question_request.as_deref() {
+            let open = self.open.borrow();
+            let open = open.as_ref().filter(|o| o.id == id).ok_or("stale_question")?;
+            if asked(open.entries.iter().rev().filter_map(|e| e.json.as_ref())).is_some() {
+                return Err("stale_question");
+            }
+            let config = chats.shown_config(&id, &chat);
+            let current = crate::codex_questions::choice(
+                config["harness"].as_str().unwrap_or_default(), chats.running(&id),
+                open.entries.iter().filter_map(|e| e.json.as_ref().or(e.question_tail.as_ref())),
+            ).ok_or("stale_question")?;
+            if current.field("request").map(text).as_deref() != Some(request) {
+                return Err("stale_question");
+            }
+            Some(current.field("kind").map(text).unwrap_or_default())
+        } else { None };
+        let config = if question_request.is_some() { chats.shown_config(&id, &chat) } else { merged_config(&chat["config"], &req) };
         let is_goal = crate::goal_snapshot::is_goal(config["harness"].as_str(), &words);
         if is_goal {
             crate::goal_snapshot::validate(&words, !req.field("attachments").map(Value::list).unwrap_or_default().is_empty())?;
@@ -3989,7 +4009,7 @@ impl View {
         // The unmerged chat config identifies the current provider; `config`
         // may instead contain a provider picked for this message. Never route
         // a goal into a live turn when those providers differ or are unknown.
-        if crate::goal_snapshot::should_queue(
+        if question_kind.as_deref() != Some("async") && crate::goal_snapshot::should_queue(
             chats.running(&id), fresh, is_goal,
             chat["config"]["harness"].as_str(), config["harness"].as_str(),
         ) {
@@ -7096,7 +7116,21 @@ fn asked<'a>(mut newest_first: impl Iterator<Item = &'a Json>) -> Option<&'a Jso
         .as_array()?
         .iter()
         .rev()
-        .find(|p| p["kind"].as_str() == Some("input") && p["resolved"].as_bool() != Some(true))
+        .find(|p| p["kind"].as_str() == Some("input") && p["resolved"].as_bool() != Some(true) && !p["requestId"].as_str().is_some_and(zeron_proto::is_async_question))
+}
+
+#[cfg(test)]
+mod choice_input_tests {
+    use super::*;
+    #[test]
+    fn async_input_never_becomes_a_pending_request_or_transcript_block() {
+        let part = json!({"id":"i", "kind":"input", "requestId":"async:q", "resolved":false, "questions":[]});
+        let entry = json!({"role":"assistant", "parts":[part.clone()]});
+        assert!(asked([&entry].into_iter()).is_none());
+        assert_eq!(blocks_of(&[&part], false).list().len(), 0);
+        let native = json!({"role":"assistant", "parts":[{"kind":"input", "requestId":"native:q", "resolved":false, "questions":[]}]});
+        assert!(asked([&native].into_iter()).is_some());
+    }
 }
 
 fn ask_kind<'a>(newest_first: impl Iterator<Item = &'a Json>) -> &'static str {
@@ -7247,6 +7281,11 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
     let ask = asked(open.entries.iter().rev().filter_map(|e| e.json.as_ref())).and_then(|p| ask_value(p, answered)).unwrap_or(Value::Nil);
     let session = chats.sessions.borrow().get(&open.id).cloned().unwrap_or(Json::Null);
     let live = chats.running(&open.id);
+    let choice = if ask == Value::Nil {
+        crate::codex_questions::choice(
+            harness, live, open.entries.iter().filter_map(|e| e.json.as_ref().or(e.question_tail.as_ref())),
+        ).unwrap_or(Value::Nil)
+    } else { Value::Nil };
     let tasks = background_tasks(&session);
     let queue: Vec<Value> = open
         .queue
@@ -7297,6 +7336,7 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
         ("goal", open.goal.value()),
         ("session_usage", crate::session_usage::value(open.session_usage)),
         ("ask", ask),
+        ("choice", choice),
         ("queue", Value::List(queue.into())),
         ("waiting", waiting_value(&open.waiting)),
         ("cloud", Value::Bool(chat["cloud"].as_bool() == Some(true))),

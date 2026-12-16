@@ -5,6 +5,8 @@ local Carried = require("@app/screens/chat/carried")
 local ComposerAtoms = require("@ds/composer_atoms")
 local T = require("@ds/transcript")
 
+local Choices = require("@app/screens/chat/choice_questions")
+
 local M = {}
 
 export type Edits = {
@@ -99,6 +101,7 @@ function M.queue_edits(e: Edits): { [string]: any }
 end
 
 export type Bind = {
+	choice_key: string?,
 	id: () -> string?,
 	session: () -> any,
 	chosen: State<{ [string]: boolean }>,
@@ -146,7 +149,7 @@ function M.bind(b: Bind): { [string]: any }
 			end
 		end
 	end
-	return {
+	return Choices.bind(b, {
 		ask = ask,
 		question = question,
 		approval = approval,
@@ -213,7 +216,7 @@ function M.bind(b: Bind): { [string]: any }
 		end,
 		todos = list("todos"),
 		tasks = list("tasks"),
-	}
+	})
 end
 
 return M

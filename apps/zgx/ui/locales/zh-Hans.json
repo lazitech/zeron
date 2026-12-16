@@ -676,7 +676,9 @@
         "input": "输入 Token",
         "output": "输出 Token",
         "cache": "缓存命中率"
-      }
+      },
+      "send_answer": "发送回答",
+      "codex_question": "Codex 提问"
     },
     "markdown": {
       "fit_content": "适合内容",
@@ -1028,14 +1030,14 @@
       "key_provider": "提供方",
       "key_body": "{agent} 会用这个密钥调用 {name} 的模型。",
       "key_field": "API 密钥",
+      "key_base_url": "Base URL（可选）",
       "key_kept": "保存在此电脑上 {agent} 的设置中。",
       "key_name_label": "名称",
       "key_name_placeholder": "工作、个人…",
       "rename": "重命名",
       "rename_title": "重命名 API 密钥",
       "rename_hint": "留空则使用默认名称。",
-      "key_name_optional": "名称（可选）",
-      "key_base_url": "Base URL（可选）"
+      "key_name_optional": "名称（可选）"
     },
     "command_palette": {
       "scope": {

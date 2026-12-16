@@ -15,12 +15,18 @@ export type Question = {
 	multi: boolean?,
 	page: number?,
 	pages: number?,
+	followup: boolean?,
+	identity: string?,
+	inferred: boolean?,
 }
 export type QuestionProps = {
 	question: Question,
+	answer_text: State<string>?,
+	on_answer: (() -> ())?,
 	chosen: State<{ [string]: boolean }>,
 	on_pick: ((value: string) -> ())?,
 	on_close: (() -> ())?,
+	on_escape: (() -> ())?,
 	closes_on_escape: (() -> boolean)?,
 }
 
@@ -173,7 +179,9 @@ M.Question = ui.component(function(props: QuestionProps): Node
 		px = "$space.4",
 		pt = "$space.2",
 		gap = "$space.1",
-		head(q.header or function(): string
+		head(if q.inferred then function(): string
+			return locale.s("ds.composer.codex_question")
+		end else q.header or function(): string
 			return locale.s("ds.composer_ask.question")
 		end, page, props.on_close, if props.closes_on_escape
 			then function()
@@ -197,6 +205,34 @@ M.Question = ui.component(function(props: QuestionProps): Node
 				else nil,
 		},
 		ui.column { w_full = true, gap = "$zeron.space.hair", role = if q.multi then "group" else "radiogroup", label = q.text, table.unpack(rows) },
+		if props.answer_text then ui.textarea {
+			value = props.answer_text,
+			label = locale.t("ds.composer.placeholder.answer"),
+			placeholder = locale.t("ds.composer.placeholder.answer"),
+			w_full = true,
+			min_h = "$space.8",
+			text_size = "$font.size.md",
+			color = "$text.primary",
+			on_key = function(e)
+				if e.key == "Escape" then
+					if props.on_escape then props.on_escape() end
+					return true
+				end
+				if e.key == "Enter" and not e.shift then
+					if props.on_answer then props.on_answer() end
+					return true
+				end
+				local digit = string.match(e.key, "^(%d)$")
+				if digit and props.answer_text and props.answer_text:peek() == "" and not e.cmd and not e.ctrl and not e.alt then
+					local o = q.options[tonumber(digit) :: number]
+					if o and props.on_pick then
+						props.on_pick(o.value)
+						return true
+					end
+				end
+				return false
+			end,
+		} else nil,
 	}
 end)
 
