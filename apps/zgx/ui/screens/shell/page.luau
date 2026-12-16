@@ -21,6 +21,7 @@ local DropOverlay = require("@ds/drop_overlay")
 local Dock = require("@app/screens/chat/dock")
 local control = require("@ds/control")
 local Glass = require("@ds/glass")
+local homepage_wallpaper = require("@app/screens/shell/homepage_wallpaper")
 
 export type Props = {
 	files: State<boolean>,
@@ -143,6 +144,7 @@ return function(props: Props): Node
 	end), motion.sidebar)
 	local page_card = ui.div {
 		id = "shell-page-card",
+		hidden = homepage_wallpaper.active,
 		absolute = true,
 		left = 0,
 		right = 0,
@@ -175,14 +177,10 @@ return function(props: Props): Node
 			beside = function(): number
 				return panel_beside()
 			end,
-			picture = function(): any
-				return if appearance.showing:peek() == "image" then appearance.image:peek() else nil
-			end,
 			key = function(): string
 				local showing = appearance.showing:get()
 				if showing == "image" then
-					local image = appearance.image:get()
-					return if image then `image:{image.x}:{image.y}:{image.zoom}:{image.path}` else ""
+					return ""
 				end
 				return if showing == "none" then "" else showing
 			end,

@@ -1,0 +1,514 @@
+//! Device-local wallpaper library. All filesystem and image work runs on workers.
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
+
+use serde::Deserialize;
+use serde_json::json;
+use zgx_script::{ScriptHost, Value};
+
+const MAX_BYTES: u64 = 24 * 1024 * 1024;
+const MAX_MANIFEST: u64 = 256 * 1024;
+const MAX_ENTRIES: usize = 48;
+const MAX_DIMENSION: u32 = 16_384;
+const MAX_PIXELS: u64 = 128 * 1024 * 1024;
+const PREVIEW: u32 = 400;
+
+#[derive(Default, Deserialize)]
+struct Manifest {
+    version: Option<u32>,
+    #[serde(default)]
+    wallpapers: Vec<ManifestEntry>,
+}
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ManifestEntry {
+    file: String,
+    title: Option<String>,
+    credit: Option<String>,
+    source_url: Option<String>,
+}
+
+fn manifest(folder: &Path) -> HashMap<String, (usize, ManifestEntry)> {
+    let mut bytes = Vec::new();
+    let Ok(file) = std::fs::File::open(folder.join("wallpapers.json")) else {
+        return HashMap::new();
+    };
+    if file.take(MAX_MANIFEST + 1).read_to_end(&mut bytes).is_err()
+        || bytes.len() as u64 > MAX_MANIFEST
+    {
+        return HashMap::new();
+    }
+    let Ok(manifest) = serde_json::from_slice::<Manifest>(&bytes) else {
+        return HashMap::new();
+    };
+    if manifest.version != Some(1) {
+        return HashMap::new();
+    }
+    let mut out = HashMap::new();
+    for (index, entry) in manifest.wallpapers.into_iter().enumerate() {
+        let mut parts = Path::new(&entry.file).components();
+        if matches!(parts.next(), Some(Component::Normal(_))) && parts.next().is_none() {
+            out.entry(entry.file.clone()).or_insert((index, entry));
+        }
+    }
+    out
+}
+
+fn supported(path: &Path) -> bool {
+    path.extension().and_then(|x| x.to_str()).is_some_and(|x| {
+        matches!(
+            x.to_ascii_lowercase().as_str(),
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff"
+        )
+    })
+}
+
+fn cache_key(path: &Path, meta: &std::fs::Metadata, resolution: u32) -> String {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    path.hash(&mut h);
+    meta.len().hash(&mut h);
+    meta.modified().ok().hash(&mut h);
+    resolution.hash(&mut h);
+    format!("{:016x}.png", h.finish())
+}
+
+fn dimensions(w: u32, h: u32, limit: u32) -> (u32, u32) {
+    let max = w.max(h);
+    if max <= limit {
+        return (w, h);
+    }
+    (
+        (u64::from(w) * u64::from(limit) / u64::from(max)).max(1) as u32,
+        (u64::from(h) * u64::from(limit) / u64::from(max)).max(1) as u32,
+    )
+}
+
+fn source_dimensions(path: &Path) -> Result<(u32, u32), String> {
+    let (w, h) = image::ImageReader::open(path)
+        .map_err(|_| "invalid")?
+        .with_guessed_format()
+        .map_err(|_| "invalid")?
+        .into_dimensions()
+        .map_err(|_| "invalid")?;
+    if w == 0
+        || h == 0
+        || w > MAX_DIMENSION
+        || h > MAX_DIMENSION
+        || u64::from(w) * u64::from(h) > MAX_PIXELS
+    {
+        return Err("invalid".into());
+    }
+    Ok((w, h))
+}
+
+fn valid_cached(path: &Path, width: u32, height: u32) -> bool {
+    let Ok(mut reader) = image::ImageReader::open(path).and_then(|r| r.with_guessed_format())
+    else {
+        return false;
+    };
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(width);
+    limits.max_image_height = Some(height);
+    limits.max_alloc = Some(u64::from(width) * u64::from(height) * 8 + 1024 * 1024);
+    reader.limits(limits);
+    reader
+        .decode()
+        .is_ok_and(|image| image.width() == width && image.height() == height)
+}
+
+pub(crate) fn decode(bytes: &[u8]) -> Result<image::RgbaImage, String> {
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err("invalid".into());
+    }
+    let reader = || {
+        image::ImageReader::new(std::io::Cursor::new(bytes))
+            .with_guessed_format()
+            .map_err(|_| "invalid".to_string())
+    };
+    let (w, h) = reader()?.into_dimensions().map_err(|_| "invalid")?;
+    if w == 0
+        || h == 0
+        || w > MAX_DIMENSION
+        || h > MAX_DIMENSION
+        || u64::from(w) * u64::from(h) > MAX_PIXELS
+    {
+        return Err("invalid".into());
+    }
+    let mut reader = reader()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_DIMENSION);
+    limits.max_image_height = Some(MAX_DIMENSION);
+    limits.max_alloc = Some(512 * 1024 * 1024);
+    reader.limits(limits);
+    Ok(reader.decode().map_err(|_| "invalid")?.to_rgba8())
+}
+
+fn cached(path: &Path, cache: &Path, resolution: u32) -> Result<(PathBuf, u32, u32), String> {
+    let meta = std::fs::metadata(path).map_err(|_| "not_found")?;
+    if !meta.is_file() || meta.len() > MAX_BYTES {
+        return Err("invalid".into());
+    }
+    let (w, h) = source_dimensions(path)?;
+    let (nw, nh) = dimensions(w, h, resolution);
+    let target = cache.join(cache_key(path, &meta, resolution));
+    if valid_cached(&target, nw, nh) {
+        return Ok((target, nw, nh));
+    }
+    let bytes = std::fs::read(path).map_err(|_| "failed")?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err("invalid".into());
+    }
+    let image = decode(&bytes)?;
+    let (w, h) = (image.width(), image.height());
+    if w == 0
+        || h == 0
+        || w > MAX_DIMENSION
+        || h > MAX_DIMENSION
+        || u64::from(w) * u64::from(h) > MAX_PIXELS
+    {
+        return Err("invalid".into());
+    }
+    let (nw, nh) = dimensions(w, h, resolution);
+    std::fs::create_dir_all(cache).map_err(|_| "failed")?;
+    {
+        let pixels = image;
+        let pixels = if (w, h) == (nw, nh) {
+            pixels
+        } else {
+            image::imageops::resize(&pixels, nw, nh, image::imageops::FilterType::CatmullRom)
+        };
+        let mut output = Vec::new();
+        let mut encoder = png::Encoder::new(&mut output, nw, nh);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder
+            .write_header()
+            .and_then(|mut writer| writer.write_image_data(pixels.as_raw()))
+            .map_err(|_| "failed")?;
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let temporary = cache.join(format!(
+            "{}.{}.{id}.tmp",
+            cache_key(path, &meta, resolution),
+            std::process::id()
+        ));
+        std::fs::write(&temporary, output).map_err(|_| "failed")?;
+        if std::fs::rename(&temporary, &target).is_err() && !valid_cached(&target, nw, nh) {
+            let _ = std::fs::remove_file(&temporary);
+            return Err("failed".into());
+        }
+        let _ = std::fs::remove_file(temporary);
+    }
+    Ok((target, nw, nh))
+}
+
+fn scan(folder: &Path, cache: &Path) -> Result<Vec<serde_json::Value>, String> {
+    let manifest = manifest(folder);
+    let mut paths: Vec<_> = std::fs::read_dir(folder)
+        .map_err(|_| "not_found")?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| supported(p) && p.is_file())
+        .collect();
+    paths.sort_by_cached_key(|p| {
+        let name = p
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        (
+            manifest.get(&name).map_or(usize::MAX, |e| e.0),
+            name.to_lowercase(),
+            name,
+        )
+    });
+    let mut out = Vec::new();
+    for path in paths {
+        let Ok((thumbnail, _, _)) = cached(&path, cache, PREVIEW) else {
+            continue;
+        };
+        let Ok((w, h)) = source_dimensions(&path) else {
+            continue;
+        };
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let entry = manifest.get(name.as_ref()).map(|e| &e.1);
+        let title = entry
+            .and_then(|e| e.title.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                path.file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned()
+            });
+        out.push(json!({"path": path.to_string_lossy(), "thumbnail": thumbnail.to_string_lossy(), "title": title, "credit": entry.and_then(|e| e.credit.as_deref()), "source_url": entry.and_then(|e| e.source_url.as_deref()), "w": w, "h": h}));
+        if out.len() == MAX_ENTRIES {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+async fn worker<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (tx, mut rx) = zgx::task::latest();
+    std::thread::spawn(move || tx.send(f()));
+    rx.recv().await
+}
+
+fn legacy(data: &Path) -> Option<serde_json::Value> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(data.join("ui-settings.json"))
+        .ok()?
+        .take(1024 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > 1024 * 1024 {
+        return None;
+    }
+    let old: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    if old["asciiEarthEnabled"].as_bool().unwrap_or(false) {
+        return None;
+    }
+    let background = old.get("newThreadComposerBackground")?;
+    let path = background.get("path")?.as_str()?;
+    if !Path::new(path).is_absolute() {
+        return None;
+    }
+    let kept =
+        crate::settings::keep_wallpaper(path, &data.join("new-chat-backgrounds"), None).ok()?;
+    let effect = old["newThreadBackgroundEffect"]
+        .as_str()
+        .filter(|s| matches!(*s, "none" | "dither" | "ascii" | "halftone" | "scanlines"))
+        .unwrap_or("none");
+    let adjustment = &background["adjustment"];
+    let value = |key: &str, default: f64, min: f64, max: f64| {
+        adjustment[key].as_f64().unwrap_or(default).clamp(min, max)
+    };
+    Some(
+        json!({"path": kept.path, "name": background["name"].as_str().unwrap_or(&kept.name), "w": kept.w, "h": kept.h,
+        "source": old["wallpaperSource"].as_str(), "folder": old["wallpaperFolder"].as_str(), "effect": effect,
+        "x": value("focalX", 0.5, 0.0, 1.0), "y": value("focalY", 0.5, 0.0, 1.0), "zoom": value("zoom", 1.0, 1.0, 4.0)}),
+    )
+}
+
+pub fn install(host: &ScriptHost, dialogs: zgx_desktop::FileDialogs) {
+    host.async_action("wallpaper.choose_folder", move |args| {
+        let dialogs = dialogs.clone();
+        let title = args
+            .field("title")
+            .map(crate::auth::text)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Choose a Folder".into());
+        async move {
+            let path = dialogs
+                .open_folder(zgx_desktop::FileDialogOptions::new(title))
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(path
+                .map(|p| Value::from(p.to_string_lossy().as_ref()))
+                .unwrap_or(Value::Nil))
+        }
+    });
+    host.async_action("wallpaper.legacy", |_| async {
+        let data = crate::engine::data_dir().ok_or("failed")?;
+        Ok(worker(move || legacy(&data))
+            .await
+            .flatten()
+            .as_ref()
+            .map(crate::plugins::json_value)
+            .unwrap_or(Value::Nil))
+    });
+    host.async_action("wallpaper.library", |args| {
+        let folder = args
+            .field("folder")
+            .map(crate::auth::text)
+            .unwrap_or_default();
+        async move {
+            let data = crate::engine::data_dir().ok_or("failed")?;
+            let result = worker(move || {
+                let folder = if folder.is_empty() {
+                    std::env::var_os("HOME")
+                        .map(PathBuf::from)
+                        .map(|home| home.join("Pictures/Zeron-Wallpapers/NASA-Moon"))
+                        .filter(|p| p.is_dir())
+                } else {
+                    Some(PathBuf::from(folder))
+                };
+                let Some(folder) = folder else {
+                    return Ok(json!({"folder": "", "entries": []}));
+                };
+                if !folder.is_absolute() {
+                    return Err("invalid".to_string());
+                }
+                let entries = scan(&folder, &data.join("cache/wallpaper-thumbnails"))?;
+                Ok(json!({"folder": folder.to_string_lossy(), "entries": entries}))
+            })
+            .await
+            .ok_or("failed")??;
+            Ok(crate::plugins::json_value(&result))
+        }
+    });
+    host.async_action("wallpaper.render", |args| {
+        let path = args
+            .field("path")
+            .map(crate::auth::text)
+            .unwrap_or_default();
+        let effect = args
+            .field("effect")
+            .map(crate::auth::text)
+            .unwrap_or_default();
+        async move {
+            if !Path::new(&path).is_absolute() {
+                return Err("invalid".into());
+            }
+            let data = crate::engine::data_dir().ok_or("failed")?;
+            let resolution = if effect == "none" { 4096 } else { 2048 };
+            let (path, w, h) = worker(move || {
+                cached(
+                    Path::new(&path),
+                    &data.join("cache/wallpaper-renders"),
+                    resolution,
+                )
+            })
+            .await
+            .ok_or("failed")??;
+            Ok(Value::record([
+                ("path", Value::from(path.to_string_lossy().as_ref())),
+                ("w", Value::from(w as f64)),
+                ("h", Value::from(h as f64)),
+            ]))
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn image(path: &Path, w: u32, h: u32) {
+        let mut out = Vec::new();
+        let mut encoder = png::Encoder::new(&mut out, w, h);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&[1, 2, 3, 255].repeat((w * h) as usize))
+            .unwrap();
+        std::fs::write(path, out).unwrap();
+    }
+    #[test]
+    fn scan_manifest_order_fallback_and_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("images");
+        std::fs::create_dir(&folder).unwrap();
+        image(&folder.join("a.png"), 30, 20);
+        image(&folder.join("b.png"), 40, 20);
+        std::fs::write(folder.join("broken.png"), b"bad").unwrap();
+        std::fs::File::create(folder.join("large.png"))
+            .unwrap()
+            .set_len(MAX_BYTES + 1)
+            .unwrap();
+        assert!(
+            crate::settings::keep_wallpaper(
+                folder.join("large.png").to_str().unwrap(),
+                &dir.path().join("managed"),
+                None,
+            )
+            .is_err()
+        );
+        std::fs::write(folder.join("wallpapers.json"), r#"{"version":1,"wallpapers":[{"file":"../a.png","title":"unsafe"},{"file":"b.png","title":"Moon","credit":"NASA","sourceUrl":"https://example.test"}]}"#).unwrap();
+        let entries = scan(&folder, &dir.path().join("cache")).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0]["title"], "Moon");
+        assert_eq!(entries[0]["credit"], "NASA");
+        assert_eq!(entries[0]["source_url"], "https://example.test");
+        assert_eq!(entries[0]["w"], 40);
+        assert_eq!(entries[1]["title"], "a");
+        assert!(Path::new(entries[0]["thumbnail"].as_str().unwrap()).is_file());
+        std::fs::remove_file(folder.join("wallpapers.json")).unwrap();
+        assert_eq!(
+            scan(&folder, &dir.path().join("cache")).unwrap()[0]["title"],
+            "a"
+        );
+    }
+    #[test]
+    fn malformed_manifest_and_duplicate_entries_are_safe() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("wallpapers.json");
+        std::fs::write(&file, b"{").unwrap();
+        assert!(manifest(dir.path()).is_empty());
+        std::fs::write(&file, r#"{"version":2,"wallpapers":[{"file":"a.png"}]}"#).unwrap();
+        assert!(manifest(dir.path()).is_empty());
+        std::fs::write(&file, r#"{"version":1,"wallpapers":[{"file":"a.png","title":"first"},{"file":"a.png","title":"second"},{"file":"../b.png"}]}"#).unwrap();
+        let entries = manifest(dir.path());
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries["a.png"].1.title.as_deref(), Some("first"));
+    }
+    #[test]
+    fn previews_are_reused_repaired_and_refreshed() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("image.png");
+        let cache = dir.path().join("cache");
+        image(&source, 8, 4);
+        let first = cached(&source, &cache, PREVIEW).unwrap().0;
+        let before = std::fs::metadata(&first).unwrap().modified().unwrap();
+        assert_eq!(cached(&source, &cache, PREVIEW).unwrap().0, first);
+        assert_eq!(
+            std::fs::metadata(&first).unwrap().modified().unwrap(),
+            before
+        );
+        std::fs::write(&first, b"broken").unwrap();
+        assert_eq!(cached(&source, &cache, PREVIEW).unwrap().0, first);
+        assert!(valid_cached(&first, 8, 4));
+        image(&source, 10, 4);
+        let changed = cached(&source, &cache, PREVIEW).unwrap().0;
+        assert_ne!(changed, first);
+    }
+    #[test]
+    fn cache_distinguishes_resolution_and_never_upscales() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("test.png");
+        image(&source, 8, 4);
+        let meta = std::fs::metadata(&source).unwrap();
+        assert_ne!(
+            cache_key(&source, &meta, 2048),
+            cache_key(&source, &meta, 4096)
+        );
+        assert_eq!(dimensions(5760, 3240, 4096), (4096, 2304));
+        assert_eq!(dimensions(5760, 3240, 2048), (2048, 1152));
+        assert_eq!(
+            cached(&source, &dir.path().join("cache"), 4096).unwrap().1,
+            8
+        );
+        // Exercise the actual resize/encode path with a generated wide image.
+        image(&source, 4608, 18);
+        for limit in [4096, 2048] {
+            let (path, w, h) = cached(&source, &dir.path().join("cache"), limit).unwrap();
+            assert_eq!(w, limit);
+            assert_eq!(image::image_dimensions(path).unwrap(), (w, h));
+            assert!(h <= 18);
+        }
+    }
+    #[test]
+    fn legacy_import_preserves_choice_and_respects_earth() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("moon.png");
+        image(&source, 8, 4);
+        let config = dir.path().join("ui-settings.json");
+        let mut old = json!({"newThreadComposerBackground": {"path": source, "name": "Moon", "adjustment": {"focalX": 0.2, "focalY": 0.7, "zoom": 2}}, "wallpaperSource": source, "wallpaperFolder": dir.path(), "newThreadBackgroundEffect": "none", "asciiEarthEnabled": false});
+        std::fs::write(&config, serde_json::to_vec(&old).unwrap()).unwrap();
+        let result = legacy(dir.path()).unwrap();
+        assert_eq!(result["name"], "Moon");
+        assert_eq!(result["source"], source.to_string_lossy().as_ref());
+        assert_eq!(result["x"], 0.2);
+        assert_eq!(result["effect"], "none");
+        assert!(Path::new(result["path"].as_str().unwrap()).is_file());
+        old["asciiEarthEnabled"] = json!(true);
+        std::fs::write(&config, serde_json::to_vec(&old).unwrap()).unwrap();
+        assert!(legacy(dir.path()).is_none());
+    }
+}

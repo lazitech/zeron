@@ -1447,6 +1447,19 @@
           "label": "扫描线",
           "description": "添加明显的水平显示扫描线纹理。"
         }
+      },
+      "library": {
+        "folder": "壁纸文件夹",
+        "choose_folder": "选择文件夹",
+        "refresh": "刷新",
+        "title": "壁纸图库",
+        "empty": "此文件夹中没有支持的图片。",
+        "loading": "正在加载壁纸…",
+        "failed": "无法加载壁纸文件夹。",
+        "source": "来源",
+        "choose": "选择 {title}",
+        "selected": "已选择",
+        "terms": "壁纸 文件夹 图库 图片 月球 wallpaper folder gallery images photos lunar moon"
       }
     },
     "notifications": {

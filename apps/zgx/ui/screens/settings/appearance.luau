@@ -8,6 +8,7 @@ local search = require("@app/screens/settings/search")
 local prefs = require("@app/screens/settings/prefs")
 local host = require("@app/screens/settings/host")
 local wallpaper = require("@app/screens/settings/wallpaper")
+local wallpaper_library = require("@app/screens/settings/wallpaper_library")
 local plugin_settings = require("@app/screens/plugins/settings")
 local motion = require("@ds/motion")
 local prefers = require("@ds/prefers")
@@ -37,6 +38,7 @@ search.index(M.ID, ui.t("settings.appearance.title"), ui.t("settings.appearance.
 	{ key = "math_size", title = ui.t("settings.appearance.math_size.label"), section = ui.t("settings.appearance.fonts"), terms = ui.t("settings.appearance.math_size.terms") },
 	{ key = "wallpaper", title = ui.t("settings.appearance.wallpaper.label"), section = ui.t("settings.appearance.new_chat"), terms = ui.t("settings.appearance.wallpaper.terms") },
 	{ key = "wallpaper_image", title = ui.t("settings.appearance.wallpaper.image.label"), section = ui.t("settings.appearance.new_chat"), terms = ui.t("settings.appearance.wallpaper.image.terms") },
+	{ key = "wallpaper_library", title = ui.t("settings.appearance.library.title"), section = ui.t("settings.appearance.new_chat"), terms = ui.t("settings.appearance.library.terms") },
 	{ key = "effect", title = ui.t("settings.appearance.effect.label"), section = ui.t("settings.appearance.new_chat"), terms = ui.t("settings.appearance.effect.terms") },
 })
 
@@ -593,6 +595,7 @@ function M.view(): Node
 				},
 			},
 		},
+		search.anchor("wallpaper_library", wallpaper_library.view()),
 		adjust_dialog(),
 	}
 end

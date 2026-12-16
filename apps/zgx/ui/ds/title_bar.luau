@@ -259,6 +259,11 @@ local TitleBar = ui.component(function(props: Props): Node
 		opacity = ui.tween(here, { duration = 220, ease = "out(3)" }),
 	}
 	island.glass(left_island)
+	-- A backdrop's radius does not follow opacity. An invisible island must
+	-- stop sampling the window (the homepage already owns its title surface).
+	left_island.backdrop_blur = function(): any
+		return if shown() then "$zeron.island.blur" else 0
+	end
 	table.insert(bar, ui.div(left_island))
 	for _, light in lights do
 		table.insert(bar, light)
@@ -333,6 +338,7 @@ local TitleBar = ui.component(function(props: Props): Node
 		end
 		local actions_island: ContainerProps = {
 			id = "titlebar-actions-island",
+			hidden = function(): boolean return on_art:get() == 0 end,
 			absolute = true,
 			right = function(): number
 				return if caption() ~= nil then 0 else m.inset
@@ -360,6 +366,9 @@ local TitleBar = ui.component(function(props: Props): Node
 			opacity = ui.tween(on_art, { duration = 220, ease = "out(3)" }),
 		}
 		island.glass(actions_island)
+		actions_island.backdrop_blur = function(): any
+			return if on_art:get() == 1 then "$zeron.island.blur" else 0
+		end
 		actions_island.rounded_tl = hung
 		actions_island.rounded_tr = hung
 		actions_island.rounded_br = hung

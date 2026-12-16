@@ -85,6 +85,10 @@ const CALLS: &[&str] = &[
     "templates.make_editable",
     "templates.reset",
     "wallpaper.keep",
+    "wallpaper.library",
+    "wallpaper.legacy",
+    "wallpaper.render",
+    "wallpaper.choose_folder",
 ];
 
 const INVOKES: &[&str] = &[

@@ -49,7 +49,7 @@ function M.choose()
 			local was = appearance.image:peek()
 			ui.batch(function()
 				M.problem:set("")
-				appearance.image:set({ path = kept.path, name = kept.name, w = kept.w, h = kept.h, x = 0.5, y = 0.5, zoom = 1 })
+				appearance.image:set({ path = kept.path, name = kept.name, source = f.path, w = kept.w, h = kept.h, x = 0.5, y = 0.5, zoom = 1 })
 				appearance.choose("image")
 			end)
 			if was and was.path ~= kept.path then

@@ -17,6 +17,7 @@ local keys = require("@app/screens/shell/keys")
 local host = require("@app/screens/settings/host")
 local appearance = require("@app/screens/shell/appearance")
 local motion = require("@ds/motion")
+local homepage_wallpaper = require("@app/screens/shell/homepage_wallpaper")
 
 local TITLE_H = 38
 
@@ -394,6 +395,7 @@ return function(): Node
 			end
 		end,
 		bg = ui.tween(frosted, { from = "$zeron.window", to = "$background", duration = 320, ease = "outQuad" }),
+		homepage_wallpaper.View(),
 		ui.column {
 			id = "shell-chats",
 			w_full = true,
@@ -431,9 +433,8 @@ return function(): Node
 				return TitleBar {
 					collapsed = collapsed :: any,
 					files = files,
-					art = function(): boolean
-						return false
-					end,
+					art = homepage_wallpaper.active,
+					full_glass = homepage_wallpaper.active,
 					panel_on_home = true,
 				}
 			end, { pass = true }),

@@ -1559,6 +1559,11 @@ M.Sidebar = ui.component(function(props: Props): Node
 	end
 	local holder: { [any]: any } = {
 		id = "shell-sidebar",
+		theme = function(): any
+			return if require("@app/screens/shell/homepage_wallpaper").active()
+				then { ["zeron.inset.bg"] = "$zeron.wallpaper.clear", ["zeron.inset.edge"] = "$zeron.wallpaper.clear" }
+				else nil
+		end,
 		hook = "shell.sidebar",
 		h_full = true,
 		shrink = 0,

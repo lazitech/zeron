@@ -43,6 +43,13 @@ local function settled(ok: boolean, value: any): any
 	}
 end
 
+local settings_host = require("@app/screens/settings/host") :: any
+local settings_call = settings_host.call
+settings_host.call = function(name: string, arg: any?): any
+	if name == "wallpaper.library" then return settled(true, { folder = "", entries = {} }) end
+	return settings_call(name, arg)
+end
+
 local said = ui.state("calls", "")
 local worn = ui.state("worn", "")
 local slots_said = ui.state("slots", "")
