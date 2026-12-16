@@ -352,9 +352,8 @@ fn legacy(data: &Path) -> Option<serde_json::Value> {
         return None;
     }
     let old: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-    if old["asciiEarthEnabled"].as_bool().unwrap_or(false) {
-        return None;
-    }
+    // Earth is a temporary override; keep its underlying photograph available
+    // when migrating to zgx, where Earth starts off by default.
     let background = old.get("newThreadComposerBackground")?;
     let path = background.get("path")?.as_str()?;
     if !Path::new(path).is_absolute() {
@@ -782,7 +781,7 @@ mod tests {
         }
     }
     #[test]
-    fn legacy_import_preserves_choice_and_respects_earth() {
+    fn legacy_import_preserves_the_photo_beneath_earth() {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("moon.png");
         image(&source, 8, 4);
@@ -797,6 +796,6 @@ mod tests {
         assert!(Path::new(result["path"].as_str().unwrap()).is_file());
         old["asciiEarthEnabled"] = json!(true);
         std::fs::write(&config, serde_json::to_vec(&old).unwrap()).unwrap();
-        assert!(legacy(dir.path()).is_none());
+        assert_eq!(legacy(dir.path()).unwrap()["source"], result["source"]);
     }
 }

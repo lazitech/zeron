@@ -10,6 +10,7 @@ local host = require("@app/screens/settings/host")
 local wallpaper = require("@app/screens/settings/wallpaper")
 local wallpaper_preview = require("@app/screens/settings/wallpaper_preview")
 local wallpaper_library = require("@app/screens/settings/wallpaper_library")
+local ascii_earth = require("@app/screens/settings/ascii_earth")
 local plugin_settings = require("@app/screens/plugins/settings")
 local motion = require("@ds/motion")
 local prefers = require("@ds/prefers")
@@ -41,6 +42,8 @@ search.index(M.ID, ui.t("settings.appearance.title"), ui.t("settings.appearance.
 	{ key = "wallpaper_image", title = ui.t("settings.appearance.wallpaper.image.label"), section = ui.t("settings.appearance.new_chat"), terms = ui.t("settings.appearance.wallpaper.image.terms") },
 	{ key = "wallpaper_library", title = ui.t("settings.appearance.library.title"), section = ui.t("settings.appearance.new_chat"), terms = ui.t("settings.appearance.library.terms") },
 	{ key = "effect", title = ui.t("settings.appearance.effect.label"), section = ui.t("settings.appearance.new_chat"), terms = ui.t("settings.appearance.effect.terms") },
+	{ key = "ascii_earth", title = ui.t("settings.appearance.earth.label"), terms = ui.t("settings.appearance.earth.terms") },
+	{ key = "ascii_earth_live", title = ui.t("settings.appearance.earth.live"), terms = ui.t("settings.appearance.earth.terms") },
 })
 
 local function row(key: string, props: any): Node
@@ -491,6 +494,7 @@ function M.view(): Node
 				ds.Settings.Group {
 					ui.column {
 						w_full = true,
+						ascii_earth.Rows(),
 						row("wallpaper", {
 							label = ui.t("settings.appearance.wallpaper.label"),
 							description = function(): string

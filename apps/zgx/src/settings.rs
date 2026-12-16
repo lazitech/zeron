@@ -28,6 +28,7 @@ const ENGINE_METHODS: &[&str] = &[
 
 pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     crate::wallpaper_library::install(host, cx.dialogs.clone());
+    crate::ascii_earth::install(host);
     host.async_action("account.me", |_| { let allowed = crate::plugins::preview::refuse("account.me"); async move { allowed?; me("GET", None).await } });
     host.async_action("account.rename", |name| {
         let body = json!({ "name": text(&name) });

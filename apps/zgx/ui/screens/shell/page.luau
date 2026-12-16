@@ -22,6 +22,7 @@ local Dock = require("@app/screens/chat/dock")
 local control = require("@ds/control")
 local Glass = require("@ds/glass")
 local homepage_wallpaper = require("@app/screens/shell/homepage_wallpaper")
+local ascii_earth = require("@app/screens/shell/ascii_earth")
 
 export type Props = {
 	files: State<boolean>,
@@ -179,7 +180,7 @@ return function(props: Props): Node
 			end,
 			key = function(): string
 				local showing = appearance.showing:get()
-				if showing == "image" then
+				if showing == "image" or showing == "ascii-earth" then
 					return ""
 				end
 				return if showing == "none" then "" else showing
@@ -198,6 +199,14 @@ return function(props: Props): Node
 			},
 		}
 	)
+	table.insert(pane, ascii_earth.View {
+		width = fit.viewport,
+		beside = function(): number return panel_beside() end,
+		height = function(): number
+			local h, tall = box.height or 0, chat_shared.dock_h:get()
+			return math.max(0, math.min(h / 2 + Dock.hero_offset() - tall / 2, h - Dock.GAP - tall))
+		end,
+	})
 	table.insert(pane, ui.column {
 		absolute = true,
 		left = 0,
