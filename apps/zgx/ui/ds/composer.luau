@@ -969,6 +969,15 @@ return ui.component(function(props: Props): Node
 		end
 		if not q.followup then value:set("") end
 	end
+	local function escape_question()
+		local q = question()
+		if not q then return end
+		if (q.page or 1) > 1 and props.on_back then
+			props.on_back()
+		elseif not can_answer() and props.on_close_question then
+			props.on_close_question()
+		end
+	end
 	local function send()
 		if spoken and spoken.before_send() then
 			return
@@ -1652,6 +1661,7 @@ return ui.component(function(props: Props): Node
 					answer_text = if q.followup then props.answer_text else nil,
 					on_answer = answer,
 					on_close = props.on_close_question,
+					on_escape = escape_question,
 					closes_on_escape = function()
 						return (q.page or 1) <= 1 and not can_answer()
 					end,
@@ -1945,11 +1955,7 @@ return ui.component(function(props: Props): Node
 							return true
 						end
 						if e.key == "Escape" then
-							if (q.page or 1) > 1 and props.on_back then
-								props.on_back()
-							elseif not can_answer() and props.on_close_question then
-								props.on_close_question()
-							end
+							escape_question()
 							return true
 						end
 					end

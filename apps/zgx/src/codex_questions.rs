@@ -1,6 +1,5 @@
 //! Codex follow-up questions from the retained transcript tail.
 use serde_json::{Value as Json, json};
-use zeron_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry};
 use zgx_script::Value;
 
 /// Keep just the role and asynchronous inputs when an old transcript row is
@@ -12,52 +11,9 @@ pub(crate) fn compact(entry: &Json) -> Json {
     json!({"id": entry["id"], "role": entry["role"], "parts": parts})
 }
 
-fn entry(json: &Json) -> Option<SessionMessageEntry> {
-    let role = match json["role"].as_str()? {
-        "assistant" => MessageRole::Assistant,
-        "user" => MessageRole::User,
-        _ => MessageRole::System,
-    };
-    let parts = json["parts"].as_array().into_iter().flatten().map(|p| {
-        let id = p["id"].as_str().unwrap_or_default().to_owned();
-        match p["kind"].as_str() {
-            Some("text") => MessagePart::Text { id, text: p["text"].as_str().unwrap_or_default().to_owned() },
-            Some("input") => MessagePart::Input {
-                id,
-                request_id: p["requestId"].as_str().unwrap_or_default().to_owned(),
-                questions: serde_json::from_value(p["questions"].clone()).unwrap_or_default(),
-                resolved: p["resolved"].as_bool().unwrap_or(false),
-                answers: None,
-            },
-            // Any other part remains a boundary for trailing text recognition.
-            _ => MessagePart::Reasoning { id, text: String::new() },
-        }
-    }).collect();
-    Some(SessionMessageEntry {
-        id: json["id"].as_str().unwrap_or_default().to_owned(), role, parts,
-        created_at: 0, device_id: String::new(),
-        status: match json["status"].as_str() {
-            Some("complete") => Some(MessageStatus::Complete),
-            Some("streaming") => Some(MessageStatus::Streaming),
-            Some("aborted") => Some(MessageStatus::Aborted),
-            _ => None,
-        },
-        continuation_of: None, duration_ms: None,
-    })
-}
-
 pub(crate) fn choice<'a>(harness: &str, live: bool, entries: impl DoubleEndedIterator<Item = &'a Json>) -> Option<Value> {
     if harness != "codex" { return None; }
-    let mut newest = entries.rev();
-    let last = newest.next()?;
-    if last["role"] != "assistant" { return None; }
-    // Only the latest row needs its text. Earlier rows only contribute async
-    // inputs, so a long goal never clones all its streamed text on updates.
-    let mut transcript: Vec<_> = newest.take_while(|e| e["role"] == "assistant")
-        .filter_map(|e| entry(&compact(e))).collect();
-    transcript.reverse();
-    transcript.push(entry(last)?);
-    let result = crate::text_choice::pending_followup_question(&transcript, live)?;
+    let result = crate::text_choice::pending_followup_question(entries, live)?;
     let questions: Vec<Value> = result.questions.iter().map(|q| {
         let options: Vec<Value> = q.options.iter().map(|o| Value::record([
             ("value", Value::from(o.as_str())), ("label", Value::from(o.as_str())),

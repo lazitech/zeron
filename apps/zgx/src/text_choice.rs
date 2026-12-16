@@ -1,5 +1,5 @@
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
-use zeron_doc::{MessagePart, MessageRole, MessageStatus, SessionMessageEntry};
+use serde_json::Value as Json;
 use zeron_proto::{UserInputQuestion, is_async_question};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,57 +24,36 @@ pub(crate) struct FollowupQuestion {
 /// offered at once, even while the turn keeps working (a `/goal` turn may
 /// never settle on its own): their answer steers into the running turn. A
 /// plain Markdown choice list is the fallback, read only from a settled reply.
-pub(crate) fn pending_followup_question(
-    transcript: &[SessionMessageEntry],
+pub(crate) fn pending_followup_question<'a>(
+    transcript: impl DoubleEndedIterator<Item = &'a Json>,
     run_live: bool,
 ) -> Option<FollowupQuestion> {
-    let latest = transcript.last()?;
-    if latest.role != MessageRole::Assistant {
-        return None;
-    }
-    // Every assistant entry since the person last spoke belongs to the same
-    // reply: Codex may follow the question with a closing message.
-    let structured = transcript
-        .iter()
-        .rev()
-        .take_while(|entry| entry.role == MessageRole::Assistant)
-        .find_map(|entry| {
-            entry.parts.iter().rev().find_map(|part| match part {
-                MessagePart::Input {
-                    request_id,
-                    questions,
-                    ..
-                } if is_async_question(request_id) && !questions.is_empty() => {
-                    Some((request_id.clone(), questions.clone()))
-                }
-                _ => None,
-            })
-        });
+    let mut newest = transcript.rev();
+    let latest = newest.next()?;
+    if latest["role"] != "assistant" { return None; }
+    let message_id = latest["id"].as_str()?.to_owned();
+    // Search the latest row too, then previous assistant rows up to the
+    // person's last message. Borrow the JSON; long goal replies stay in place.
+    let structured = std::iter::once(latest).chain(newest.take_while(|entry| entry["role"] == "assistant"))
+        .find_map(|entry| entry["parts"].as_array()?.iter().rev().find_map(|part| {
+            if part["kind"] != "input" { return None; }
+            let request = part["requestId"].as_str().filter(|id| is_async_question(id))?;
+            let questions: Vec<UserInputQuestion> = serde_json::from_value(part["questions"].clone()).ok()?;
+            (!questions.is_empty()).then(|| (request.to_owned(), questions))
+        }));
     if let Some((request_id, questions)) = structured {
-        return Some(FollowupQuestion {
-            request_id,
-            message_id: latest.id.clone(),
-            questions,
-        });
+        return Some(FollowupQuestion { request_id, message_id, questions });
     }
-    if run_live {
-        return None;
-    }
-    let choice = pending_text_choice(transcript)?;
+    if run_live { return None; }
+    let choice = pending_text_choice_entry(latest)?;
     let request_id = format!("text-choice:{}", choice.message_id);
     Some(FollowupQuestion {
         questions: vec![UserInputQuestion {
-            id: request_id.clone(),
-            header: "Codex question".into(),
-            question: choice.question,
-            options: choice.options,
-            multi_select: false,
-            prefill: None,
-            multiline: false,
-            note: None,
+            id: request_id.clone(), header: "Codex question".into(),
+            question: choice.question, options: choice.options,
+            multi_select: false, prefill: None, multiline: false, note: None,
         }],
-        request_id,
-        message_id: choice.message_id,
+        request_id, message_id: choice.message_id,
     })
 }
 
@@ -108,38 +87,20 @@ pub(crate) fn followup_text(
 
 /// Recognize only a completed assistant message ending in an explicit
 /// choice question followed by a flat Markdown list.
-pub(crate) fn pending_text_choice(transcript: &[SessionMessageEntry]) -> Option<TextChoice> {
-    let entry = transcript.last()?;
-    if entry.role != MessageRole::Assistant
-        || entry.status != Some(MessageStatus::Complete)
-        || entry
-            .parts
-            .iter()
-            .any(|p| matches!(p, MessagePart::Input { .. }))
-    {
-        return None;
-    }
-    if !matches!(entry.parts.last(), Some(MessagePart::Text { .. })) {
-        return None;
-    }
-    let start = entry
-        .parts
-        .iter()
-        .rposition(|part| !matches!(part, MessagePart::Text { .. }))
-        .map_or(0, |index| index + 1);
-    let text: String = entry.parts[start..]
-        .iter()
-        .filter_map(|part| match part {
-            MessagePart::Text { text, .. } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect();
+#[cfg(test)]
+fn pending_text_choice(transcript: &[Json]) -> Option<TextChoice> {
+    pending_text_choice_entry(transcript.last()?)
+}
+
+fn pending_text_choice_entry(entry: &Json) -> Option<TextChoice> {
+    if entry["role"] != "assistant" || entry["status"] != "complete" { return None; }
+    let parts = entry["parts"].as_array()?;
+    if parts.iter().any(|part| part["kind"] == "input")
+        || parts.last()?["kind"] != "text" { return None; }
+    let start = parts.iter().rposition(|part| part["kind"] != "text").map_or(0, |index| index + 1);
+    let text: String = parts[start..].iter().filter_map(|part| part["text"].as_str()).collect();
     let (question, options) = parse_choice(&text)?;
-    Some(TextChoice {
-        message_id: entry.id.clone(),
-        question,
-        options,
-    })
+    Some(TextChoice { message_id: entry["id"].as_str()?.to_owned(), question, options })
 }
 
 /// How many top-level paragraphs directly above the list may hold the
@@ -353,20 +314,11 @@ fn is_choice_question(question: &str) -> bool {
 mod tests {
     use super::*;
 
-    fn message(text: &str) -> SessionMessageEntry {
-        SessionMessageEntry {
-            id: "message".into(),
-            role: MessageRole::Assistant,
-            parts: vec![MessagePart::Text {
-                id: "text".into(),
-                text: text.into(),
-            }],
-            created_at: 0,
-            device_id: "local".into(),
-            status: Some(MessageStatus::Complete),
-            continuation_of: None,
-            duration_ms: None,
-        }
+    use serde_json::json;
+    fn message(text: &str) -> Json {
+        json!({"id":"message", "role":"assistant", "status":"complete", "parts":[
+            {"id":"text", "kind":"text", "text":text}
+        ]})
     }
 
     #[test]
@@ -476,16 +428,10 @@ mod tests {
             pending_text_choice(&[message(&format!("Which option?\n\n{}", choices(10)))]).is_none()
         );
         let mut split = message("Which option?\n\n");
-        split.parts.push(MessagePart::Text {
-            id: "next".into(),
-            text: "- One\n- Two".into(),
-        });
+        split["parts"].as_array_mut().unwrap().push(json!({"id":"next", "kind":"text", "text":"- One\n- Two"}));
         assert!(pending_text_choice(&[split]).is_some());
         let mut fenced = message("```\n");
-        fenced.parts.push(MessagePart::Text {
-            id: "next".into(),
-            text: "Which option?\n\n- One\n- Two".into(),
-        });
+        fenced["parts"].as_array_mut().unwrap().push(json!({"id":"next", "kind":"text", "text":"Which option?\n\n- One\n- Two"}));
         assert!(pending_text_choice(&[fenced]).is_none());
     }
 
@@ -493,33 +439,21 @@ mod tests {
     fn ignores_stale_streaming_and_native_questions() {
         let entry = message("Which option?\n\n- One\n- Two");
         let mut streaming = entry.clone();
-        streaming.status = Some(MessageStatus::Streaming);
+        streaming["status"] = json!("streaming");
         assert_eq!(pending_text_choice(&[streaming]), None);
         let mut aborted = entry.clone();
-        aborted.status = Some(MessageStatus::Aborted);
+        aborted["status"] = json!("aborted");
         assert_eq!(pending_text_choice(&[aborted]), None);
         let mut user = entry.clone();
-        user.role = MessageRole::User;
+        user["role"] = json!("user");
         assert_eq!(pending_text_choice(&[entry.clone(), user]), None);
         let mut native = entry;
-        native.parts.push(MessagePart::Input {
-            id: "input".into(),
-            request_id: "request".into(),
-            questions: vec![],
-            resolved: false,
-            answers: None,
-        });
+        native["parts"].as_array_mut().unwrap().push(json!({"id":"input", "kind":"input", "requestId":"request", "questions":[], "resolved":false}));
         assert_eq!(pending_text_choice(&[native]), None);
     }
 
-    fn async_part(request_id: &str, questions: Vec<UserInputQuestion>) -> MessagePart {
-        MessagePart::Input {
-            id: format!("in-{request_id}"),
-            request_id: request_id.into(),
-            questions,
-            resolved: true,
-            answers: None,
-        }
+    fn async_part(request_id: &str, questions: Vec<UserInputQuestion>) -> Json {
+        json!({"id":format!("in-{request_id}"), "kind":"input", "requestId":request_id, "questions":questions, "resolved":true})
     }
 
     fn async_question(id: &str, question: &str, options: &[&str]) -> UserInputQuestion {
@@ -541,24 +475,21 @@ mod tests {
         // Shape of the live Codex 0.166.0 run: the question message, then a
         // closing message that does not repeat the options.
         let mut entry = message("用哪组布局编号？\n- 0–19\n- 1–20\n\n");
-        entry.parts.push(async_part("async:call_1", vec![asked.clone()]));
-        entry.parts.push(MessagePart::Text {
-            id: "closing".into(),
-            text: "\n\n我先等你的选择。".into(),
-        });
-        let followup = pending_followup_question(&[entry.clone()], false).unwrap();
+        entry["parts"].as_array_mut().unwrap().push(async_part("async:call_1", vec![asked.clone()]));
+        entry["parts"].as_array_mut().unwrap().push(json!({"id":"closing", "kind":"text", "text":"\n\n我先等你的选择。"}));
+        let followup = pending_followup_question([entry.clone()].iter(), false).unwrap();
         assert_eq!(followup.request_id, "async:call_1");
         assert_eq!(followup.message_id, "message");
         assert_eq!(followup.questions, vec![asked.clone()]);
 
         // The closing message may land as its own assistant entry.
         let mut question_entry = message("用哪组布局编号？");
-        question_entry.id = "question".into();
-        question_entry.parts.push(async_part("async:call_1", vec![asked.clone()]));
+        question_entry["id"] = json!("question");
+        question_entry["parts"].as_array_mut().unwrap().push(async_part("async:call_1", vec![asked.clone()]));
         let mut closing = message("我先等你的选择。");
-        closing.id = "closing".into();
+        closing["id"] = json!("closing");
         let followup =
-            pending_followup_question(&[question_entry.clone(), closing.clone()], false).unwrap();
+            pending_followup_question([question_entry.clone(), closing.clone()].iter(), false).unwrap();
         assert_eq!(followup.request_id, "async:call_1");
         assert_eq!(followup.message_id, "closing");
 
@@ -566,33 +497,30 @@ mod tests {
         // the question is offered while the reply still streams, including
         // when tool calls follow it.
         let mut streaming = entry.clone();
-        streaming.status = Some(MessageStatus::Streaming);
-        streaming.parts.push(MessagePart::Reasoning {
-            id: "thinking".into(),
-            text: "Updating endpoint coverage".into(),
-        });
-        let followup = pending_followup_question(&[streaming], true).unwrap();
+        streaming["status"] = json!("streaming");
+        streaming["parts"].as_array_mut().unwrap().push(json!({"id":"thinking", "kind":"reasoning", "text":"Updating endpoint coverage"}));
+        let followup = pending_followup_question([streaming].iter(), true).unwrap();
         assert_eq!(followup.request_id, "async:call_1");
 
         // Answered (a user message follows) or a native part: no follow-up
         // question.
         let mut user = message("0–19");
-        user.role = MessageRole::User;
-        assert_eq!(pending_followup_question(&[entry.clone(), user], false), None);
+        user["role"] = json!("user");
+        assert_eq!(pending_followup_question([entry.clone(), user].iter(), false), None);
         let mut native = message("Pick one");
-        native.parts.push(async_part("request-1", vec![asked]));
-        assert_eq!(pending_followup_question(&[native], false), None);
+        native["parts"].as_array_mut().unwrap().push(async_part("request-1", vec![asked]));
+        assert_eq!(pending_followup_question([native].iter(), false), None);
     }
 
     #[test]
     fn text_choice_remains_the_fallback() {
         let text = "Which option should I use?\n\n- Fast\n- Thorough";
-        let followup = pending_followup_question(&[message(text)], false).unwrap();
+        let followup = pending_followup_question([message(text)].iter(), false).unwrap();
         assert_eq!(followup.request_id, "text-choice:message");
         assert_eq!(followup.questions[0].options, ["Fast", "Thorough"]);
         assert_eq!(followup.questions[0].id, followup.request_id);
         // A text list is only guessed from a settled reply.
-        assert_eq!(pending_followup_question(&[message(text)], true), None);
+        assert_eq!(pending_followup_question([message(text)].iter(), true), None);
     }
 
     #[test]
@@ -619,17 +547,11 @@ mod tests {
     fn ignores_question_followed_by_non_text_parts() {
         let entry = message("Which option?\n\n- One\n- Two");
         for part in [
-            MessagePart::Reasoning {
-                id: "thinking".into(),
-                text: "Continuing".into(),
-            },
-            MessagePart::Error {
-                id: "error".into(),
-                message: "Failed".into(),
-            },
+            json!({"id":"thinking", "kind":"reasoning", "text":"Continuing"}),
+            json!({"id":"error", "kind":"error", "message":"Failed"}),
         ] {
             let mut continued = entry.clone();
-            continued.parts.push(part);
+            continued["parts"].as_array_mut().unwrap().push(part);
             assert_eq!(pending_text_choice(&[continued]), None);
         }
     }

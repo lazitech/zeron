@@ -26,6 +26,7 @@ export type QuestionProps = {
 	chosen: State<{ [string]: boolean }>,
 	on_pick: ((value: string) -> ())?,
 	on_close: (() -> ())?,
+	on_escape: (() -> ())?,
 	closes_on_escape: (() -> boolean)?,
 }
 
@@ -214,7 +215,7 @@ M.Question = ui.component(function(props: QuestionProps): Node
 			color = "$text.primary",
 			on_key = function(e)
 				if e.key == "Escape" then
-					if props.on_close then props.on_close() end
+					if props.on_escape then props.on_escape() end
 					return true
 				end
 				if e.key == "Enter" and not e.shift then
@@ -224,8 +225,10 @@ M.Question = ui.component(function(props: QuestionProps): Node
 				local digit = string.match(e.key, "^(%d)$")
 				if digit and props.answer_text and props.answer_text:peek() == "" and not e.cmd and not e.ctrl and not e.alt then
 					local o = q.options[tonumber(digit) :: number]
-					if o and props.on_pick then props.on_pick(o.value) end
-					return true
+					if o and props.on_pick then
+						props.on_pick(o.value)
+						return true
+					end
 				end
 				return false
 			end,

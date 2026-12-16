@@ -126,7 +126,17 @@ function M.bind(b: any, native: any): any
 		text:set(if saved then saved.text else "")
 		chosen:set(if saved then saved.chosen else {})
 	end
-	out.message_sent = retire
+	-- Capture the question at send time. A failed message leaves it open,
+	-- and a late acknowledgement cannot dismiss a newer question.
+	out.message_delivery = function(id: string?): () -> ()
+		local sent = current:peek()
+		return function()
+			local now = current:peek()
+			if sent and sent.id == id and now and now.key == sent.key then
+				retire()
+			end
+		end
+	end
 	return out
 end
 return M

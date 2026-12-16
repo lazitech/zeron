@@ -607,7 +607,7 @@ local function Composer(): Node
 		if not e then
 			return
 		end
-		store.send(e.req :: any):after(function() end, function(err: any)
+		store.send(e.req :: any):after(asks.message_delivery(chat), function(err: any)
 			local back = table.clone(e)
 			back.refused = true
 			Held.add(chat, back)
@@ -794,7 +794,7 @@ local function Composer(): Node
 			ZeronCommands.run(zeron, session_id:peek())
 			return
 		end
-		asks.message_sent()
+		local message_delivered = asks.message_delivery(session_id:peek())
 		local raw_quotes = shared.quotes:peek()
 		local typed, carried, raw_draft, raw_atoms = shared.take()
 		local native = Invocations.encode(ComposerAtoms.encode(raw_draft, raw_atoms))
@@ -835,6 +835,7 @@ local function Composer(): Node
 				local queued = message_id == nil
 				req.message_id = message_id
 				store.send(req :: any):after(function()
+					message_delivered()
 					if not queued and (req.model or req.effort or req.fast ~= nil or req.options) then
 						local all = table.clone(shared.picks:peek())
 						if same_pick(all[id], pick) then
