@@ -9,7 +9,12 @@ local forgotten = ui.state("legacy_fixture_forgotten", "")
 local answer: ((any) -> ())? = nil
 local reject: ((any) -> ())? = nil
 local picker_reply: ((any) -> ())? = nil
-host.call = function(): any
+host.call = function(name: string, arg: any?): any
+	if name ~= "wallpaper.legacy" then
+		return { after = function(_self: any, done: (any) -> ())
+			done(if name == "wallpaper.render" then { readable = true, path = arg.path, w = 8, h = 4 } else nil)
+		end }
+	end
 	requests:add(1)
 	return { after = function(_self: any, ok: (any) -> (), bad: (any) -> ()) answer, reject = ok, bad end }
 end

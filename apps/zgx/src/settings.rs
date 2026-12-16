@@ -286,12 +286,22 @@ fn kept_size(w: u32, h: u32, screen: Option<(u32, u32)>) -> Option<(u32, u32)> {
 }
 
 pub(crate) fn keep_wallpaper(path: &str, dir: &std::path::Path, screen: Option<(u32, u32)>) -> Result<KeptWallpaper, String> {
+    keep_wallpaper_with_limit(path, dir, screen, WALLPAPER_MAX_BYTES)
+}
+
+pub(crate) fn keep_legacy_wallpaper(path: &str, dir: &std::path::Path) -> Result<KeptWallpaper, String> {
+    keep_wallpaper_with_limit(path, dir, None, crate::wallpaper_library::MAX_SOURCE_BYTES)
+}
+
+fn keep_wallpaper_with_limit(path: &str, dir: &std::path::Path, screen: Option<(u32, u32)>, max_bytes: u64) -> Result<KeptWallpaper, String> {
     let source = std::path::Path::new(path);
     let meta = std::fs::metadata(source).map_err(|_| "not_found".to_string())?;
-    if meta.len() > WALLPAPER_MAX_BYTES {
+    if meta.len() > max_bytes {
         return Err("invalid".into());
     }
-    let bytes = std::fs::read(source).map_err(|_| "failed".to_string())?;
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut std::io::Read::take(std::fs::File::open(source).map_err(|_| "failed")?, max_bytes + 1), &mut bytes).map_err(|_| "failed")?;
+    if bytes.len() as u64 > max_bytes { return Err("invalid".into()); }
     let image = crate::wallpaper_library::decode(&bytes)?;
     let (mut w, mut h) = (image.width(), image.height());
     std::fs::create_dir_all(dir).map_err(|_| "failed".to_string())?;

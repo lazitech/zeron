@@ -3,6 +3,7 @@
 local ds = require("@ds")
 local appearance = require("@app/screens/shell/appearance")
 local host = require("@app/screens/settings/host")
+local preview = require("@app/screens/settings/wallpaper_preview")
 
 local M = {}
 
@@ -28,12 +29,7 @@ function M.problem_text(): string
 end
 
 function M.missing(): boolean
-	local image = appearance.image:get()
-	if image == nil then
-		return false
-	end
-	local ok, w = pcall(ui.image_size, image.path)
-	return not ok or w == nil
+	return preview.missing()
 end
 
 function M.forget_unused(path: string)

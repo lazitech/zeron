@@ -8,7 +8,10 @@ use serde::Deserialize;
 use serde_json::json;
 use zgx_script::{ScriptHost, Value};
 
-const MAX_BYTES: u64 = 24 * 1024 * 1024;
+#[cfg(test)]
+const IMPORT_MAX_BYTES: u64 = 24 * 1024 * 1024;
+// Preserve the previous decoder's source allocation ceiling for existing files.
+pub(crate) const MAX_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_MANIFEST: u64 = 256 * 1024;
 const MAX_ENTRIES: usize = 48;
 const MAX_DIMENSION: u32 = 16_384;
@@ -142,15 +145,13 @@ fn valid_cached(path: &Path, width: u32, height: u32) -> bool {
 }
 
 pub(crate) fn decode(bytes: &[u8]) -> Result<image::RgbaImage, String> {
-    if bytes.len() as u64 > MAX_BYTES {
+    if bytes.len() as u64 > MAX_SOURCE_BYTES {
         return Err("invalid".into());
     }
-    if let Some((w, h)) = gif_dimensions(bytes) {
-        checked_dimensions(w, h)?;
+    let animated_format = is_animation_format(bytes);
+    if animated_format {
         let decoded = zgx_gpu::assets::decode_image(bytes).map_err(|_| "invalid")?;
-        if decoded.width() != w || decoded.height() != h {
-            return Err("invalid".into());
-        }
+        let (w, h) = checked_dimensions(decoded.width(), decoded.height())?;
         return image::RgbaImage::from_raw(w, h, decoded.pixels().to_vec())
             .ok_or_else(|| "invalid".to_string());
     }
@@ -170,9 +171,20 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<image::RgbaImage, String> {
     Ok(reader.decode().map_err(|_| "invalid")?.to_rgba8())
 }
 
+fn is_animation_format(bytes: &[u8]) -> bool {
+    if gif_dimensions(bytes).is_some() {
+        return true;
+    }
+    if !bytes.starts_with(b"RIFF") || bytes.get(8..12) != Some(b"WEBP") {
+        return false;
+    }
+    image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(bytes))
+        .is_ok_and(|decoder| decoder.has_animation())
+}
+
 fn cached(path: &Path, cache: &Path, resolution: u32) -> Result<(PathBuf, u32, u32), String> {
     let meta = std::fs::metadata(path).map_err(|_| "not_found")?;
-    if !meta.is_file() || meta.len() > MAX_BYTES {
+    if !meta.is_file() || meta.len() > MAX_SOURCE_BYTES {
         return Err("invalid".into());
     }
     let (w, h) = source_dimensions(path)?;
@@ -181,10 +193,7 @@ fn cached(path: &Path, cache: &Path, resolution: u32) -> Result<(PathBuf, u32, u
     if valid_cached(&target, nw, nh) {
         return Ok((target, nw, nh));
     }
-    let bytes = std::fs::read(path).map_err(|_| "failed")?;
-    if bytes.len() as u64 > MAX_BYTES {
-        return Err("invalid".into());
-    }
+    let bytes = read_source(path)?;
     let image = decode(&bytes)?;
     let (w, h) = (image.width(), image.height());
     if w == 0
@@ -229,36 +238,49 @@ fn cached(path: &Path, cache: &Path, resolution: u32) -> Result<(PathBuf, u32, u
     Ok((target, nw, nh))
 }
 
-/// Keep a GIF's animation when its logical canvas fits the treatment. Larger
-/// GIFs and other formats use the bounded raster cache, as do thumbnails.
+/// Keep animation when its canvas fits; larger images use the raster cache.
 fn render(path: &Path, cache: &Path, resolution: u32) -> Result<(PathBuf, u32, u32), String> {
     let meta = std::fs::metadata(path).map_err(|_| "not_found")?;
-    if !meta.is_file() || meta.len() > MAX_BYTES {
+    if !meta.is_file() || meta.len() > MAX_SOURCE_BYTES {
         return Err("invalid".into());
     }
-    let mut file = std::fs::File::open(path).map_err(|_| "not_found")?;
-    let mut header = [0; 10];
-    if file.read_exact(&mut header).is_ok() {
-        if let Some((w, h)) = gif_dimensions(&header) {
-            checked_dimensions(w, h)?;
-            if w <= resolution && h <= resolution {
-                let mut bytes = Vec::new();
-                file = std::fs::File::open(path).map_err(|_| "not_found")?;
-                file.take(MAX_BYTES + 1)
-                    .read_to_end(&mut bytes)
-                    .map_err(|_| "failed")?;
-                if bytes.len() as u64 > MAX_BYTES {
-                    return Err("invalid".into());
-                }
+    let (w, h) = source_dimensions(path)?;
+    if w <= resolution && h <= resolution {
+        let mut file = std::fs::File::open(path).map_err(|_| "not_found")?;
+        let mut header = [0; 12];
+        if file.read_exact(&mut header).is_ok()
+            && (gif_dimensions(&header).is_some()
+                || (header.starts_with(b"RIFF") && &header[8..12] == b"WEBP"))
+        {
+            let bytes = read_source(path)?;
+            if is_animation_format(&bytes) {
                 let decoded = zgx_gpu::assets::decode_image(&bytes).map_err(|_| "invalid")?;
-                if decoded.width() != w || decoded.height() != h {
-                    return Err("invalid".into());
+                if decoded.width() == w && decoded.height() == h {
+                    return Ok((path.to_path_buf(), w, h));
                 }
-                return Ok((path.to_path_buf(), w, h));
+                return Err("invalid".into());
             }
         }
     }
     cached(path, cache, resolution)
+}
+
+fn read_source(path: &Path) -> Result<Vec<u8>, String> {
+    let file = std::fs::File::open(path).map_err(|_| "not_found")?;
+    let mut bytes = Vec::new();
+    file.take(MAX_SOURCE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "failed")?;
+    if bytes.len() as u64 > MAX_SOURCE_BYTES {
+        return Err("invalid".into());
+    }
+    Ok(bytes)
+}
+
+fn readable(path: &Path) -> bool {
+    std::fs::File::open(path)
+        .and_then(|file| file.metadata())
+        .is_ok_and(|meta| meta.is_file())
 }
 
 fn scan(folder: &Path, cache: &Path) -> Result<Vec<serde_json::Value>, String> {
@@ -283,7 +305,7 @@ fn scan(folder: &Path, cache: &Path) -> Result<Vec<serde_json::Value>, String> {
     });
     let mut out = Vec::new();
     for path in paths {
-        let Ok((thumbnail, _, _)) = cached(&path, cache, PREVIEW) else {
+        let Ok((thumbnail, _, _)) = render(&path, cache, PREVIEW) else {
             continue;
         };
         let Ok((w, h)) = source_dimensions(&path) else {
@@ -336,7 +358,7 @@ fn legacy(data: &Path) -> Option<serde_json::Value> {
         return None;
     }
     let kept =
-        crate::settings::keep_wallpaper(path, &data.join("new-chat-backgrounds"), None).ok()?;
+        crate::settings::keep_legacy_wallpaper(path, &data.join("new-chat-backgrounds")).ok()?;
     let effect = old["newThreadBackgroundEffect"]
         .as_str()
         .filter(|s| matches!(*s, "none" | "dither" | "ascii" | "halftone" | "scanlines"))
@@ -424,20 +446,21 @@ pub fn install(host: &ScriptHost, dialogs: zgx_desktop::FileDialogs) {
             }
             let data = crate::engine::data_dir().ok_or("failed")?;
             let resolution = if effect == "none" { 4096 } else { 2048 };
-            let (path, w, h) = worker(move || {
-                render(
-                    Path::new(&path),
-                    &data.join("cache/wallpaper-renders"),
-                    resolution,
-                )
+            let result = worker(move || {
+                let path = Path::new(&path);
+                if !readable(path) {
+                    return json!({"readable": false});
+                }
+                match render(path, &data.join("cache/wallpaper-renders"), resolution) {
+                    Ok((path, w, h)) => {
+                        json!({"readable": true, "path": path.to_string_lossy(), "w": w, "h": h})
+                    }
+                    Err(error) => json!({"readable": true, "error": error}),
+                }
             })
             .await
-            .ok_or("failed")??;
-            Ok(Value::record([
-                ("path", Value::from(path.to_string_lossy().as_ref())),
-                ("w", Value::from(w as f64)),
-                ("h", Value::from(h as f64)),
-            ]))
+            .ok_or("failed")?;
+            Ok(crate::plugins::json_value(&result))
         }
     });
 }
@@ -458,6 +481,93 @@ mod tests {
         0, 44, 0, 0, 0, 0, 3, 0, 2, 0, 129, 20, 10, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 6, 0, 1, 8,
         28, 24, 16, 0, 59,
     ];
+    // Generated 4×4, two-frame animated WebP, using only test-local data.
+    const ANIMATED_WEBP: &[u8] = &[
+        82, 73, 70, 70, 132, 0, 0, 0, 87, 69, 66, 80, 86, 80, 56, 88, 10, 0, 0, 0, 2, 0, 0, 0, 3,
+        0, 0, 3, 0, 0, 65, 78, 73, 77, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 65, 78, 77, 70, 40, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 3, 0, 0, 3, 0, 0, 100, 0, 0, 2, 86, 80, 56, 76, 15, 0, 0, 0, 47, 3, 192,
+        0, 0, 7, 16, 253, 143, 254, 7, 34, 162, 255, 1, 0, 65, 78, 77, 70, 40, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 3, 0, 0, 3, 0, 0, 200, 0, 0, 0, 86, 80, 56, 76, 15, 0, 0, 0, 47, 3, 192, 0, 0, 7, 16,
+        209, 255, 254, 7, 34, 162, 255, 1, 0,
+    ];
+
+    #[test]
+    fn animated_webp_keeps_source_when_it_fits_and_rasterizes_when_it_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("animated.webp");
+        let cache = dir.path().join("cache");
+        std::fs::write(&source, ANIMATED_WEBP).unwrap();
+        let decoded = zgx_gpu::assets::decode_image(ANIMATED_WEBP).unwrap();
+        assert_eq!(decoded.animation().unwrap().len(), 2);
+        for limit in [2048, 4096] {
+            assert_eq!(
+                render(&source, &cache, limit).unwrap(),
+                (source.clone(), 4, 4)
+            );
+        }
+        let (bounded, w, h) = render(&source, &cache, 2).unwrap();
+        assert_ne!(bounded, source);
+        assert_eq!(image::image_dimensions(bounded).unwrap(), (w, h));
+        assert_eq!((w, h), (2, 2));
+    }
+
+    #[test]
+    fn old_large_managed_wallpaper_renders_but_new_import_rejects_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("existing.png");
+        image(&source, 8, 4);
+        // PNG readers allow trailing bytes, creating a valid 30 MiB legacy file.
+        let file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&source)
+            .unwrap();
+        file.set_len(30 * 1024 * 1024).unwrap();
+        assert!(readable(&source));
+        assert!(
+            crate::settings::keep_wallpaper(
+                source.to_str().unwrap(),
+                &dir.path().join("new"),
+                None
+            )
+            .is_err()
+        );
+        let (shown, w, h) = render(&source, &dir.path().join("cache"), 4096).unwrap();
+        assert_eq!((w, h), (8, 4));
+        assert_eq!(image::image_dimensions(shown).unwrap(), (8, 4));
+        let kept = crate::settings::keep_legacy_wallpaper(
+            source.to_str().unwrap(),
+            &dir.path().join("legacy"),
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::metadata(kept.path).unwrap().len(),
+            30 * 1024 * 1024
+        );
+    }
+
+    #[test]
+    fn readability_does_not_decode_the_wallpaper() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("unreadable-image.jpg");
+        std::fs::write(&path, b"file exists but is not an image").unwrap();
+        assert!(readable(&path));
+        assert!(render(&path, &dir.path().join("cache"), 4096).is_err());
+        assert!(!readable(&dir.path().join("missing.jpg")));
+        assert!(!readable(dir.path()));
+    }
+
+    #[test]
+    fn large_jpeg_is_readable_and_renders_within_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.jpg");
+        let image = image::RgbImage::from_pixel(5760, 3240, image::Rgb([71, 83, 95]));
+        image.save(&path).unwrap();
+        drop(image);
+        assert!(readable(&path));
+        let (shown, w, h) = render(&path, &dir.path().join("cache"), 4096).unwrap();
+        assert_eq!((w, h), (4096, 2304));
+        assert_eq!(image::image_dimensions(shown).unwrap(), (w, h));
+    }
 
     #[test]
     fn animated_gif_keeps_original_only_when_it_fits_the_treatment() {
@@ -557,7 +667,7 @@ mod tests {
         std::fs::write(folder.join("broken.png"), b"bad").unwrap();
         std::fs::File::create(folder.join("large.png"))
             .unwrap()
-            .set_len(MAX_BYTES + 1)
+            .set_len(IMPORT_MAX_BYTES + 1)
             .unwrap();
         assert!(
             crate::settings::keep_wallpaper(

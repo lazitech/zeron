@@ -378,7 +378,7 @@ local answers: { [string]: (arg: any) -> any } = {
 		return settled({ path = arg.path, name = name, w = 512, h = 512 })
 	end,
 	["wallpaper.render"] = function(arg: any)
-		return settled({ path = arg.path, w = 512, h = 512 })
+		return settled({ readable = true, path = arg.path, w = 512, h = 512 })
 	end,
 }
 
