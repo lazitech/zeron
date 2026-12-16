@@ -106,6 +106,8 @@ export type Props = {
 	reach: State<string?>?,
 	reach_default: (() -> string?)?,
 	on_send: ((text: string) -> ())?,
+	send_as_message: (() -> boolean)?, -- route commands as messages even while a question is pending
+	send_immediately: (() -> boolean)?,
 	on_stop: (() -> ())?,
 	on_escape: (() -> boolean)?,
 	on_attach: (() -> ())?,
@@ -927,6 +929,9 @@ return ui.component(function(props: Props): Node
 	local function asking(): boolean
 		return question() ~= nil or approval() ~= nil
 	end
+	local function answering(): boolean
+		return asking() and not (props.send_as_message and props.send_as_message())
+	end
 	local function has_cargo(): boolean
 		return props.cargo ~= nil and #props.cargo:get() > 0
 	end
@@ -967,7 +972,7 @@ return ui.component(function(props: Props): Node
 			return
 		end
 		local text = value:peek()
-		if asking() then
+		if answering() then
 			answer()
 			return
 		end
@@ -1363,7 +1368,7 @@ return ui.component(function(props: Props): Node
 			size = "sm",
 			icon = true,
 			label = function()
-				return locale.s(if running and running:get() then "ds.composer.queue_message" else "ds.composer.send_message")
+				return locale.s(if running and running:get() and not (props.send_immediately and props.send_immediately()) then "ds.composer.queue_message" else "ds.composer.send_message")
 			end,
 			disabled = function()
 				return disabled() or access_blocked() or not (has_text() or has_cargo() or dictating())
@@ -2006,9 +2011,9 @@ return ui.component(function(props: Props): Node
 			h = presented(function(g) return g.controls.trailing.height end),
 			items = "center",
 			gap = "$space.2",
-			ui.show(asking, ask_controls()),
+			ui.show(answering, ask_controls()),
 			ui.show(function()
-				return not asking()
+				return not answering()
 			end, ui.row {
 				items = "center",
 				gap = "$space.2",

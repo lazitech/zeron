@@ -128,6 +128,9 @@ impl Entry {
     }
 
     fn take_json(&mut self) -> Option<Json> {
+        if self.json.as_ref().is_some_and(crate::goal_snapshot::entry_in_flight) {
+            return None;
+        }
         self.codex_dispatches = self.flow_dispatches();
         self.json.take()
     }
@@ -415,6 +418,7 @@ pub(crate) fn built_as_shown(entry: &Json, model: Option<&str>) -> (Option<Value
 }
 
 fn built_for(entry: &Json, context: &Rc<RowContext>, fold: bool) -> Built {
+    let fold = fold && !crate::goal_snapshot::entry_in_flight(entry);
     let RowContext { doc, device, model } = &**context;
     let row = built_entry(entry, doc, device.as_deref(), model.as_deref());
     let subagents = row.as_ref().and_then(subagents_in);
@@ -427,7 +431,7 @@ fn built_for(entry: &Json, context: &Rc<RowContext>, fold: bool) -> Built {
     };
     let mut folded = 0;
     let row = match row {
-        Some(_) if fold && entry["status"].as_str() != Some("streaming") => match (entry["id"].as_str(), serde_json::to_vec(entry)) {
+        Some(_) if fold => match (entry["id"].as_str(), serde_json::to_vec(entry)) {
             (Some(id), Ok(bytes)) => Some(Value::folded(
                 id.into(),
                 FoldedEntry {
@@ -552,6 +556,7 @@ struct LetGo {
     built_model: Option<Option<String>>,
     context: Option<f64>,
     context_usage: (Option<f64>, Option<f64>),
+    goal: crate::goal_snapshot::Goal,
     session_usage: Option<zeron_proto::SessionUsage>,
 }
 
@@ -906,6 +911,7 @@ struct Open {
     heard: bool,
     context: Option<f64>,
     context_usage: (Option<f64>, Option<f64>),
+    goal: crate::goal_snapshot::Goal,
     session_usage: Option<zeron_proto::SessionUsage>,
     queue: Vec<Json>,
     waiting: Vec<Json>,
@@ -1492,13 +1498,13 @@ impl Chats {
         if !old.heard || old.stepping {
             return;
         }
-        let Open { id, entries, older_todo, built, built_model, context, context_usage, session_usage, .. } = old;
+        let Open { id, entries, older_todo, built, built_model, context, context_usage, session_usage, goal, .. } = old;
         let bytes = let_go_weight(&entries, &built);
         kept.retain(|held| held.id != id);
         if keeping_chats() && bytes > LET_GO_BYTES {
             return;
         }
-        kept.push(LetGo { at: std::time::Instant::now(), bytes, id, entries, older_todo, built, built_model, context, context_usage, session_usage });
+        kept.push(LetGo { at: std::time::Instant::now(), bytes, id, entries, older_todo, built, built_model, context, context_usage, session_usage, goal });
         prune_let_go(&mut kept);
         eprintln!(
             "zeron-zgx: chat: kept chats let go of: {}, {:.1} MB",
@@ -1530,6 +1536,7 @@ impl Chats {
             heard: true,
             context: held.context,
             context_usage: held.context_usage,
+            goal: held.goal,
             session_usage: held.session_usage,
             built: held.built,
             built_model: held.built_model,
@@ -3441,6 +3448,7 @@ impl View {
         let applied = 'applied: {
             let mut slot = self.open.borrow_mut();
             let Some(open) = slot.as_mut() else { return };
+            usage_changed |= open.goal.apply_frame(&frame);
             usage_changed |= crate::session_usage::apply_frame(&mut open.session_usage, &frame);
             usage_changed |= crate::session_usage::apply_context(&mut open.context, &mut open.context_usage, &frame);
             let mut waiting = false;
@@ -3572,7 +3580,12 @@ impl View {
     fn publish_draft(&self) {
         let value = {
             let open = self.open.borrow();
-            match open.as_ref().and_then(|o| o.entries.last()).and_then(|e| e.json.as_ref()) {
+            // A native command can append its completed result after the
+            // still-streaming assistant entry. Keep publishing that entry's
+            // live text until it finishes, even when it is no longer last.
+            match open.as_ref().and_then(|o| o.entries.iter().rev()
+                .filter_map(|e| e.json.as_ref())
+                .find(|e| e["role"].as_str() == Some("assistant") && e["status"].as_str() == Some("streaming"))) {
                 Some(json) => draft_of(json),
                 None => draft_value("", ""),
             }
@@ -3823,12 +3836,17 @@ impl View {
         if chat.is_null() && !fresh {
             return Err("missing");
         }
+        let words = req.field("text").map(text).unwrap_or_default();
+        let config = merged_config(&chat["config"], &req);
+        let is_goal = crate::goal_snapshot::is_goal(config["harness"].as_str(), &words);
+        if is_goal {
+            crate::goal_snapshot::validate(&words, !req.field("attachments").map(Value::list).unwrap_or_default().is_empty())?;
+        }
         if fresh {
-            chats.starts_with(&id, merged_config(&chat["config"], &req));
+            chats.starts_with(&id, config.clone());
             chats.publish_views();
         }
         let target = chats.send_target(&id, &chat);
-        let words = req.field("text").map(text).unwrap_or_default();
         let message_id = req
             .field("message_id")
             .map(text)
@@ -3968,8 +3986,13 @@ impl View {
             .collect();
         let words = crate::appshots::with_appshots(&words, &shots);
         let prompt = with_attachments(&words, &paths, images);
-        let config = merged_config(&chat["config"], &req);
-        if !fresh && chats.running(&id) {
+        // The unmerged chat config identifies the current provider; `config`
+        // may instead contain a provider picked for this message. Never route
+        // a goal into a live turn when those providers differ or are unknown.
+        if crate::goal_snapshot::should_queue(
+            chats.running(&id), fresh, is_goal,
+            chat["config"]["harness"].as_str(), config["harness"].as_str(),
+        ) {
             self.forget_pending(&id, &message_id);
             self.publish_messages();
             let mut params = json!({ "chatId": id, "text": words, "holdForTurnEnd": true });
@@ -7271,6 +7294,7 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
         ("context", open.context.map(Value::Num).unwrap_or(Value::Nil)),
         ("context_tokens", open.context_usage.0.map(Value::Num).unwrap_or(Value::Nil)),
         ("context_window", open.context_usage.1.map(Value::Num).unwrap_or(Value::Nil)),
+        ("goal", open.goal.value()),
         ("session_usage", crate::session_usage::value(open.session_usage)),
         ("ask", ask),
         ("queue", Value::List(queue.into())),
@@ -7656,6 +7680,10 @@ fn base64(bytes: &[u8]) -> String {
 mod pending_tests;
 
 #[cfg(test)]
+#[path = "goal_stream_tests.rs"]
+mod goal_stream_tests;
+
+#[cfg(test)]
 #[path = "chat_stream_tests.rs"]
 mod stream_tests;
 
@@ -7802,7 +7830,11 @@ mod tests {
         let mut older = None;
         let mut settled = entries.pop().unwrap();
         super::settle(&mut settled, 0, &mut older);
-        assert_eq!((settled.sum(), settled.json_bytes()), (patched.0, 0));
+        assert_eq!((settled.sum(), settled.json_bytes()), patched, "a streaming entry stays editable");
+        settled.json_mut().unwrap()["status"] = serde_json::json!("complete");
+        let completed_sum = settled.sum();
+        super::settle(&mut settled, 0, &mut older);
+        assert_eq!((settled.sum(), settled.json_bytes()), (completed_sum, 0));
     }
 
     #[test]
@@ -10361,6 +10393,75 @@ mod tests {
     }
 
     #[test]
+    fn native_goal_result_does_not_hide_the_live_assistant_draft() {
+        use super::{Open, View, draft_value, text};
+        use serde_json::json;
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+        use zgx_script::{ScriptHost, Value, testing::TestApp};
+        let app = TestApp::new(|runtime| ScriptHost::inline(runtime, "app", "return ui.text { \"x\" }"));
+        let view = Rc::new(View {
+            codex_flow: crate::codex_flow::Surface::default(),
+            worker_parent: RefCell::default(),
+            session: app.host.shared("goal-live.session", Value::Nil),
+            messages: app.host.shared("goal-live.messages", Value::List(Rc::from([]))),
+            subagents: app.host.shared("goal-live.subagents", Value::List(Rc::from([]))),
+            draft: app.host.shared("goal-live.draft", draft_value("", "")),
+            rpc: RefCell::default(), open: RefCell::new(Some(Open { id: "c".into(), ..Open::default() })),
+            pending: RefCell::default(), generation: Cell::new(0), snapshot: Cell::new(false),
+        });
+        let active = json!({"id":"active", "role":"assistant", "status":"streaming", "parts":[
+            {"id":"words", "kind":"text", "text":"Working"},
+            {"id":"tool", "kind":"tool", "name":"running", "resolved":false}
+        ]});
+        let command = json!({"id":"command", "role":"user", "parts":[{"id":"c", "kind":"text", "text":"/goal pause"}]});
+        let result = json!({"id":"result", "role":"assistant", "status":"complete", "parts":[{"id":"r", "kind":"text", "text":"Goal paused."}]});
+        view.heard_frame(json!({"reset":[active.clone(), command, result]}));
+        view.heard_frame(json!({"append":[{"entry":"active", "part":"words", "text":" still", "len":13}], "count":3}));
+        let draft = view.draft.signal().with_untracked(Clone::clone);
+        assert_eq!(draft.field("id").map(text).as_deref(), Some("active"));
+        assert_eq!(draft.field("text").map(text).as_deref(), Some("Working still"));
+        let open = view.open.borrow();
+        let entries = &open.as_ref().unwrap().entries;
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0]["parts"][1]["resolved"], false);
+        assert_eq!(entries[2]["parts"][0]["text"], "Goal paused.");
+        drop(open);
+        let mut complete = active;
+        complete["status"] = json!("complete");
+        view.heard_frame(json!({"upsert":[{"after":null, "entry":complete}], "count":3}));
+        let draft = view.draft.signal().with_untracked(Clone::clone);
+        assert_eq!(draft.field("id").map(text).as_deref(), Some(""));
+    }
+
+    #[test]
+    fn goal_only_frames_publish_and_clear_the_open_session() {
+        use super::{Open, View, draft_value, text};
+        use serde_json::json;
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+        use zgx_script::{ScriptHost, Value, testing::TestApp};
+        let app = TestApp::new(|runtime| ScriptHost::inline(runtime, "app", "return ui.text { \"x\" }"));
+        let view = Rc::new(View {
+            codex_flow: crate::codex_flow::Surface::default(),
+            worker_parent: RefCell::default(),
+            session: app.host.shared("goal.session", Value::Nil),
+            messages: app.host.shared("goal.messages", Value::List(Rc::from([]))),
+            subagents: app.host.shared("goal.subagents", Value::List(Rc::from([]))),
+            draft: app.host.shared("goal.draft", draft_value("", "")),
+            rpc: RefCell::default(),
+            open: RefCell::new(Some(Open { id: "c".into(), heard: true, ..Open::default() })),
+            pending: RefCell::default(), generation: Cell::new(0), snapshot: Cell::new(false),
+        });
+        view.heard_frame(json!({"goalSnapshot": {"objective": "Ship", "status": "active", "tokensUsed": 1, "timeUsedSeconds": 2}}));
+        let session = view.session.signal().with_untracked(Clone::clone);
+        assert_eq!(session.field("goal").and_then(|g| g.field("objective")).map(text).as_deref(), Some("Ship"));
+        view.heard_frame(json!({"goalSnapshot": null}));
+        let session = view.session.signal().with_untracked(Clone::clone);
+        assert!(matches!(session.field("goal"), None | Some(Value::Nil)));
+    }
+
+    #[test]
     fn a_prompt_the_opening_tail_brings_shows_once() {
         use super::{Entry, Open, Pending, View, draft_value};
         use serde_json::json;
@@ -10454,6 +10555,14 @@ mod tests {
             heard: true,
             ..Open::default()
         };
+        let mut goal_chat = open("goal");
+        goal_chat.goal.apply_frame(&json!({"goalSnapshot": {
+            "objective": "Restore this goal", "status": "paused", "tokensUsed": 12,
+            "tokenBudget": null, "timeUsedSeconds": 3
+        }}));
+        chats.keep_let_go(Some(goal_chat));
+        let reopened = chats.take_let_go("goal").expect("goal chat kept");
+        assert_eq!(reopened.goal.value().field("objective").map(super::text).as_deref(), Some("Restore this goal"));
         for id in ["a", "b", "c"] {
             chats.keep_let_go(Some(open(id)));
         }

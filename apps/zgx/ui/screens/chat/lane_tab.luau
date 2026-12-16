@@ -29,6 +29,8 @@ local Carried = require("@app/screens/chat/carried")
 local Completions = require("@app/screens/chat/completions")
 local Find = require("@app/screens/chat/find")
 local Invocations = require("@app/screens/chat/invocations")
+local GoalCommands = require("@app/screens/chat/goal_commands")
+local GoalErrors = require("@app/screens/chat/goal_errors")
 local ZeronCommands = require("@app/screens/chat/zeron_commands")
 local look = require("@app/screens/shell/project_look")
 local Appshots = require("@app/screens/chat/appshots")
@@ -663,6 +665,8 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		mention_empty = if completions then completions.empty else nil,
 		mention_sections = if completions then completions.sections else nil,
 		notice = ui.computed(function(): any
+			local goal_error = GoalErrors.notice(chat)
+			if goal_error then return goal_error end
 			local mine = notice:get()
 			if mine then
 				return mine
@@ -672,6 +676,7 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		end),
 		on_dismiss_notice = function()
 			notice:set(nil)
+			GoalErrors.clear(chat)
 		end,
 		on_notice_action = machine.wake,
 		alerts = machine.alerts,
@@ -742,10 +747,18 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 			notice:set(nil)
 			local chips = Shared.take_cargo_of(chat)
 			local pack = Carried.pack(chips, words, words)
-			local typed = Carried.settle(Invocations.encode(pack.typed), chips)
-			local prompt = Carried.text(typed, pack)
 			local queued = not is_unsent and running:peek()
 			local req: { [string]: any } = picks()
+			local s = session:peek()
+			local native = Invocations.encode(encoded)
+			local goal = GoalCommands.is_command(s, req.harness, native)
+			local typed = if goal then native else Carried.settle(Invocations.encode(pack.typed), chips)
+			local prompt = if goal then typed else Carried.text(typed, pack)
+			if goal then
+				quotes:set(said_quotes)
+				Shared.restore_cargo_of(chat, chips)
+				GoalErrors.clear(chat)
+			end
 			req.attachments = pack.attachments
 			req.appshots = Appshots.of_cargo(chips)
 			local function failed(err: any)
@@ -753,18 +766,18 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 					ComposerAtoms.apply(draft, atoms, text, said_atoms)
 					quotes:set(said_quotes)
 				end)
-				Shared.restore_cargo_of(chat, chips)
+				if not goal then Shared.restore_cargo_of(chat, chips) end
 				local why = if type(err) == "table" and err.message then tostring(err.message) elseif type(err) == "string" then err else nil
 				notice:set({
 					tone = "danger",
 					text = if why == "too_large"
 						then locale.s("chat.lane_tab.file_too_large")
-						elseif is_unsent and why then why
+						elseif (goal or is_unsent) and why then why
 						else locale.s("chat.lane_tab.didnt_send"),
 					dismissable = true,
 				})
 			end
-			if queued then
+			if queued or (goal and not is_unsent) then
 				req.session, req.text = chat, prompt
 				store.send(req :: any):after(function() end, failed)
 				return
@@ -795,6 +808,20 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				sent = store.send(req :: any)
 			end
 			sent:after(function() end, failed)
+		end,
+		send_as_message = function(): boolean
+			local s = session:get()
+			local harness = Completions.agent_of(model:get(), s)
+			if harness ~= "codex" and (not s or s.harness ~= "codex") then return false end
+			local encoded = ComposerAtoms.encode(draft:get(), atoms:get())
+			return GoalCommands.is_command(s, harness, Invocations.encode(encoded))
+		end,
+		send_immediately = function(): boolean
+			local s = session:get()
+			local harness = Completions.agent_of(model:get(), s) or (if s then s.harness else nil)
+			if harness ~= "codex" then return false end
+			local encoded = ComposerAtoms.encode(draft:get(), atoms:get())
+			return GoalCommands.immediate(s, harness, Invocations.encode(encoded))
 		end,
 		on_stop = function()
 			store.interrupt(chat)

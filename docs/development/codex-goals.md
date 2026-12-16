@@ -88,3 +88,26 @@ message. Native goal state remains available when the thread is reopened;
 use `/goal` to inspect it and `/goal resume` to continue.
 
 See the [official App Server protocol](https://developers.openai.com/codex/app-server).
+
+## zgx interface
+
+The default zgx template shows the Goal card in the session information panel,
+after the device/actions cards and before the side chats/subagents card. The
+host's `goal_snapshot.rs` reads `goalSnapshot` on transcript watch frames,
+including frames without transcript changes, and retains it with the chat's
+open/let-go state. Luau uses the normal `chat.send` path for goal controls;
+the host bypasses `QueueMessage` for Codex goal commands during a turn.
+
+The isolated Luau fixtures exercise the real composer and panel with no native
+Codex process or API calls. From `apps/zgx`, use the English test locale:
+
+```sh
+LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 LANGUAGE=en zgx test ui "goal"
+cargo test --locked --bin zeron-zgx goal_snapshot
+cargo test --locked --bin zeron-zgx goal_only_frames
+```
+
+`scripts/check-goal-panel-ui.py` remains the legacy GPUI screenshot checker.
+The zgx regression tests cover card visibility, in-place updates, long
+objectives, native counters, draft/context preservation, command routing, and
+refusal messages; they do not replace a platform screenshot comparison.

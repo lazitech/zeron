@@ -11,6 +11,7 @@ local route = require("@app/screens/shell/route")
 local boundary = require("@app/screens/shell/boundary")
 local store = require("@app/screens/chat/store")
 local Dock = require("@app/screens/chat/dock")
+local GoalCard = require("@app/screens/chat/goal_card")
 local api = require("@app/screens/panel/home_api")
 local Previews = require("@app/screens/panel/previews")
 local lanes_seen = require("@app/screens/panel/lanes_seen")
@@ -1133,6 +1134,7 @@ M.Page = ui.component(function(props: Props): Node
 	if sid then
 		table.insert(parts, info(sid))
 		table.insert(parts, actions(props, sid))
+		table.insert(parts, GoalCard(sid))
 	end
 	table.insert(
 		parts,
