@@ -33,10 +33,6 @@ ui.effect(function()
 	end, function() end)
 end)
 
-function M.active(): boolean
-	return route.current:get().name == "home" and appearance.showing:get() == "image"
-end
-
 local function picture(): any
 	local image = appearance.image:get()
 	if not image then
@@ -46,7 +42,13 @@ local function picture(): any
 	if cached and cached.source == image.path and cached.effect == appearance.effect:get() then
 		return { path = cached.path, w = cached.w, h = cached.h, x = image.x, y = image.y, zoom = image.zoom }
 	end
-	return image
+	-- The managed source can exceed the renderer's decoded-image limit. Only
+	-- the host's resolution-bounded render may reach the picture element.
+	return nil
+end
+
+function M.active(): boolean
+	return route.current:get().name == "home" and appearance.showing:get() == "image" and picture() ~= nil
 end
 
 local function surface(props: any): Node

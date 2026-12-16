@@ -377,6 +377,9 @@ local answers: { [string]: (arg: any) -> any } = {
 		local name = string.match(arg.path, "[^/]+$") or arg.path
 		return settled({ path = arg.path, name = name, w = 512, h = 512 })
 	end,
+	["wallpaper.render"] = function(arg: any)
+		return settled({ path = arg.path, w = 512, h = 512 })
+	end,
 }
 
 local function detail(arg: any): string

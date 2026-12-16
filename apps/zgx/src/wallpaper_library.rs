@@ -85,13 +85,7 @@ fn dimensions(w: u32, h: u32, limit: u32) -> (u32, u32) {
     )
 }
 
-fn source_dimensions(path: &Path) -> Result<(u32, u32), String> {
-    let (w, h) = image::ImageReader::open(path)
-        .map_err(|_| "invalid")?
-        .with_guessed_format()
-        .map_err(|_| "invalid")?
-        .into_dimensions()
-        .map_err(|_| "invalid")?;
+fn checked_dimensions(w: u32, h: u32) -> Result<(u32, u32), String> {
     if w == 0
         || h == 0
         || w > MAX_DIMENSION
@@ -101,6 +95,35 @@ fn source_dimensions(path: &Path) -> Result<(u32, u32), String> {
         return Err("invalid".into());
     }
     Ok((w, h))
+}
+
+// The image crate used here does not have GIF enabled. Read the logical
+// screen size from its header; zgx's GIF decoder validates the complete file.
+fn gif_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() < 10 || !matches!(&bytes[..6], b"GIF87a" | b"GIF89a") {
+        return None;
+    }
+    Some((
+        u16::from_le_bytes([bytes[6], bytes[7]]) as u32,
+        u16::from_le_bytes([bytes[8], bytes[9]]) as u32,
+    ))
+}
+
+fn source_dimensions(path: &Path) -> Result<(u32, u32), String> {
+    let mut file = std::fs::File::open(path).map_err(|_| "invalid")?;
+    let mut header = [0; 10];
+    if file.read_exact(&mut header).is_ok() {
+        if let Some((w, h)) = gif_dimensions(&header) {
+            return checked_dimensions(w, h);
+        }
+    }
+    let (w, h) = image::ImageReader::open(path)
+        .map_err(|_| "invalid")?
+        .with_guessed_format()
+        .map_err(|_| "invalid")?
+        .into_dimensions()
+        .map_err(|_| "invalid")?;
+    checked_dimensions(w, h)
 }
 
 fn valid_cached(path: &Path, width: u32, height: u32) -> bool {
@@ -122,20 +145,22 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<image::RgbaImage, String> {
     if bytes.len() as u64 > MAX_BYTES {
         return Err("invalid".into());
     }
+    if let Some((w, h)) = gif_dimensions(bytes) {
+        checked_dimensions(w, h)?;
+        let decoded = zgx_gpu::assets::decode_image(bytes).map_err(|_| "invalid")?;
+        if decoded.width() != w || decoded.height() != h {
+            return Err("invalid".into());
+        }
+        return image::RgbaImage::from_raw(w, h, decoded.pixels().to_vec())
+            .ok_or_else(|| "invalid".to_string());
+    }
     let reader = || {
         image::ImageReader::new(std::io::Cursor::new(bytes))
             .with_guessed_format()
             .map_err(|_| "invalid".to_string())
     };
     let (w, h) = reader()?.into_dimensions().map_err(|_| "invalid")?;
-    if w == 0
-        || h == 0
-        || w > MAX_DIMENSION
-        || h > MAX_DIMENSION
-        || u64::from(w) * u64::from(h) > MAX_PIXELS
-    {
-        return Err("invalid".into());
-    }
+    checked_dimensions(w, h)?;
     let mut reader = reader()?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(MAX_DIMENSION);
@@ -388,6 +413,11 @@ pub fn install(host: &ScriptHost, dialogs: zgx_desktop::FileDialogs) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // A generated 3×2 red GIF, created independently of the user's library.
+    const GIF: &[u8] = &[
+        71, 73, 70, 56, 55, 97, 3, 0, 2, 0, 129, 0, 0, 255, 10, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 44,
+        0, 0, 0, 0, 3, 0, 2, 0, 0, 8, 6, 0, 1, 8, 28, 24, 16, 0, 59,
+    ];
     fn image(path: &Path, w: u32, h: u32) {
         let mut out = Vec::new();
         let mut encoder = png::Encoder::new(&mut out, w, h);
@@ -399,6 +429,51 @@ mod tests {
             .write_image_data(&[1, 2, 3, 255].repeat((w * h) as usize))
             .unwrap();
         std::fs::write(path, out).unwrap();
+    }
+    #[test]
+    fn gif_import_scan_cache_and_legacy_migration() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("images");
+        let data = dir.path().join("data");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::create_dir(&data).unwrap();
+        let source = folder.join("moon.gif");
+        std::fs::write(&source, GIF).unwrap();
+        let decoded = decode(GIF).unwrap();
+        assert_eq!(decoded.dimensions(), (3, 2));
+        assert_eq!(decoded.get_pixel(0, 0).0, [255, 10, 20, 255]);
+        let kept =
+            crate::settings::keep_wallpaper(source.to_str().unwrap(), &data.join("managed"), None)
+                .unwrap();
+        assert_eq!((kept.w, kept.h), (3, 2));
+        assert_eq!(std::fs::read(&kept.path).unwrap(), GIF);
+        let entries = scan(&folder, &data.join("thumbnails")).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            (entries[0]["w"].as_u64(), entries[0]["h"].as_u64()),
+            (Some(3), Some(2))
+        );
+        let (render, w, h) = cached(Path::new(&kept.path), &data.join("renders"), 2048).unwrap();
+        assert_eq!(image::image_dimensions(render).unwrap(), (w, h));
+        std::fs::write(
+            data.join("ui-settings.json"),
+            serde_json::to_vec(&json!({
+                "newThreadComposerBackground": {"path": source, "name": "Moon"},
+                "newThreadBackgroundEffect": "none", "asciiEarthEnabled": false
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let migrated = legacy(&data).unwrap();
+        assert_eq!(
+            (migrated["w"].as_u64(), migrated["h"].as_u64()),
+            (Some(3), Some(2))
+        );
+        assert_eq!(
+            std::fs::read(migrated["path"].as_str().unwrap()).unwrap(),
+            GIF
+        );
+        assert!(decode(&GIF[..10]).is_err());
     }
     #[test]
     fn scan_manifest_order_fallback_and_limits() {

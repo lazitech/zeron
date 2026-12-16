@@ -13,6 +13,7 @@ local supplied = ui.state("library_fixture_entries", {
 local scan_mode = ui.state("library_fixture_scan_mode", "ok")
 local keep_mode = ui.state("library_fixture_keep_mode", "ok")
 local pending_failure: ((any) -> ())? = nil
+local pending_keep: (() -> ())? = nil
 ui.command { id = "library_fixture.fail_scan", title = "Fail scan", run = function()
 	if pending_failure then pending_failure({ message = "failed" }) end
 end }
@@ -37,8 +38,21 @@ host.call = function(name: string, arg: any): any
 		return result({ folder = "/test", entries = entries })
 	end
 	if name == "wallpaper.keep" and keep_mode:peek() == "fail" then return failed() end
+	if name == "wallpaper.keep" and keep_mode:peek() == "pending" then
+		return { after = function(_self: any, done: (any) -> ())
+			pending_keep = function() done({ path = `/managed/{string.match(arg.path, "[^/]+$")}`, name = "moon", w = 8, h = 8 }) end
+		end }
+	end
 	if name == "wallpaper.keep" then return result({ path = `/managed/{string.match(arg.path, "[^/]+$")}`, name = "moon", w = 8, h = 8 }) end
 	return result(nil)
 end
-host.invoke = function(name: string) calls:push(name) end
+host.invoke = function(name: string, arg: any?) calls:push(if arg and arg.path then `{name}:{arg.path}` else name) end
+host.open_files = function(): any return result({ { path = "/test/replacement.png" } }) end
+local appearance = require("@app/screens/shell/appearance")
+local wallpaper = require("@app/screens/settings/wallpaper")
+ui.command { id = "library_fixture.finish_keep", title = "Finish import", run = function() if pending_keep then pending_keep() end end }
+ui.command { id = "library_fixture.none", title = "Choose none", run = function() appearance.choose("none") end }
+ui.command { id = "library_fixture.plugin", title = "Choose plugin", run = function() appearance.use_plugin("fixture-plugin", true) end }
+ui.command { id = "library_fixture.remove", title = "Remove image", run = wallpaper.remove }
+ui.command { id = "library_fixture.replace", title = "Replace image", run = wallpaper.choose }
 return require("@app/screens/settings/wallpaper_library").view()

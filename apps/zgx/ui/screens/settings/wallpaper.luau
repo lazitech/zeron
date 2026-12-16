@@ -36,16 +36,29 @@ function M.missing(): boolean
 	return not ok or w == nil
 end
 
+function M.forget_unused(path: string)
+	local current = appearance.image:peek()
+	if not current or current.path ~= path then
+		host.invoke("wallpaper.forget", { path = path })
+	end
+end
+
 function M.choose()
+	local request = appearance.begin_choice()
 	host.open_files({
 		title = ui.t("settings.appearance.wallpaper.choose_title"):get(),
 		filters = { { ui.t("settings.appearance.wallpaper.images"):get(), { "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff" } } },
 	}):after(function(files: { File })
+		if request ~= appearance.revision:peek() then return end
 		local f = files[1]
 		if not f then
 			return
 		end
 		host.call("wallpaper.keep", { path = f.path }):after(function(kept: any)
+			if request ~= appearance.revision:peek() then
+				M.forget_unused(kept.path)
+				return
+			end
 			local was = appearance.image:peek()
 			ui.batch(function()
 				M.problem:set("")
@@ -56,6 +69,7 @@ function M.choose()
 				host.invoke("wallpaper.forget", { path = was.path })
 			end
 		end, function(err: any)
+			if request ~= appearance.revision:peek() then return end
 			local word = if type(err) == "table" then err.message else nil
 			M.problem:set(if word == "invalid" then "settings.appearance.wallpaper.unsupported" else "settings.appearance.wallpaper.couldnt_keep")
 		end)
@@ -63,6 +77,7 @@ function M.choose()
 end
 
 function M.remove()
+	appearance.begin_choice()
 	local was = appearance.image:peek()
 	ui.batch(function()
 		M.problem:set("")
@@ -91,6 +106,7 @@ function M.adjust()
 end
 
 function M.keep_adjustment()
+	appearance.begin_choice()
 	local image = appearance.image:peek()
 	if image then
 		local d = M.draft:peek()

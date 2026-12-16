@@ -6,10 +6,10 @@ local wallpaper = require("@app/screens/settings/wallpaper")
 
 local M = {}
 M.folder = ui.persist("wallpaper_library_folder", "")
+M.folder_revision = ui.state("wallpaper_library_folder_revision", 0)
 M.entries = ui.state("wallpaper_library_entries", {} :: { any })
 M.status = ui.state("wallpaper_library_status", "")
 local generation = 0
-local choosing = 0
 
 function M.refresh()
 	generation += 1
@@ -38,18 +38,24 @@ end
 function M.choose_folder()
 	host.call("wallpaper.choose_folder", { title = ui.t("settings.appearance.library.choose_folder"):get() }):after(function(path: any)
 		if type(path) == "string" and path ~= "" then
-			M.folder:set(path)
-			M.refresh()
+			M.set_folder(path)
 		end
 	end)
 end
 
+function M.set_folder(path: string)
+	M.folder_revision:add(1)
+	-- A pending scan belongs to its folder, including across legacy import.
+	generation += 1
+	M.folder:set(path)
+	if M.status:peek() ~= "" then M.refresh() end
+end
+
 function M.choose(entry: any)
-	choosing += 1
-	local request = choosing
+	local request = appearance.begin_choice()
 	host.call("wallpaper.keep", { path = entry.path }):after(function(kept: any)
-		if request ~= choosing then
-			host.invoke("wallpaper.forget", { path = kept.path })
+		if request ~= appearance.revision:peek() then
+			wallpaper.forget_unused(kept.path)
 			return
 		end
 		local was = appearance.image:peek()
@@ -60,7 +66,7 @@ function M.choose(entry: any)
 		end)
 		if was and was.path ~= kept.path then host.invoke("wallpaper.forget", { path = was.path }) end
 	end, function(err: any)
-		if request ~= choosing then return end
+		if request ~= appearance.revision:peek() then return end
 		local word = if type(err) == "table" then err.message else nil
 		wallpaper.problem:set(if word == "invalid" then "settings.appearance.wallpaper.unsupported" else "settings.appearance.wallpaper.couldnt_keep")
 	end)

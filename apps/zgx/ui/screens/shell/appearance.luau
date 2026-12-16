@@ -83,8 +83,13 @@ function M.effect_now(): string
 	return if M.provider:get() then M.plugin_effect:get() else M.effect:get()
 end
 
-function M.use_plugin(id: string, on: boolean)
+function M.begin_choice(): number
 	M.revision:add(1)
+	return M.revision:peek()
+end
+
+function M.use_plugin(id: string, on: boolean)
+	M.begin_choice()
 	if on then
 		M.plugin:set(id)
 	elseif M.plugin:peek() == id then
@@ -93,7 +98,7 @@ function M.use_plugin(id: string, on: boolean)
 end
 
 function M.choose(value: string)
-	M.revision:add(1)
+	M.begin_choice()
 	ui.batch(function()
 		M.wallpaper:set(value)
 		M.plugin:set("")
