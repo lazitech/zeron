@@ -166,6 +166,25 @@ files_api.search = function(): any
 		{ path = "docs", dir = true },
 	})
 end
+local recent_lane_reads = ui.state("fixture_recent_lane_reads", "")
+local recent_lane_tab = ui.state("fixture_recent_lane_tab", "")
+ui.command { id = "fixture.recent_lane_files", title = "Fixture: recent lane files", run = function()
+	files_api.read = function(target: any, path: string): any
+		recent_lane_reads:set(`{recent_lane_reads:peek()}|{target.chat}:{target.device}:{target.root}:{path}`)
+		return settle({ path = path, text = "file", hash = "hash", size = 4, encoding = "utf8", here = false })
+	end
+	files_api.search = function(): any
+		return settle({ { path = "src/shared.rs", dir = false } })
+	end
+	local state = require("@app/screens/panel/state")
+	local key = "chat:a1"
+	local lane = { id = "side-a", device = "box", cwd = "/remote/side-checkout" }
+	state.open(key, "files", { path = "src/shared.rs" })
+	state.open(key, "files", { path = "src/shared.rs", file_session = lane })
+	recent_lane_tab:set(state.open(key, "files", { path = "src/lane-only.rs", file_session = lane }))
+	state.open(key, "files", { path = "README.md" })
+	require("@app/screens/shell/view").set_files(true)
+end }
 local chat_store = store :: any
 for name, f in chat_store do
 	if type(f) == "function" and name ~= "new_id" then
