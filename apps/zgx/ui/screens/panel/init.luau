@@ -782,6 +782,9 @@ M.Panel = ui.component(function(props: Props): Node
 				on_aux_click = function(e)
 					if e.button == "middle" then
 						close(id)
+					elseif e.button == 4 or e.button == 5 then
+						local route = require("@app/screens/shell/route")
+						route.aux_click(e)
 					end
 				end,
 				focus = control.ring,

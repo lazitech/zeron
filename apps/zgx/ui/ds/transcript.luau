@@ -69,7 +69,7 @@ export type Props = {
 	session: State<string?>?,
 	pictures: ReplyPicture.Pictures?,
 	sent_pictures: ReplyPicture.Pictures?,
-	open_link: ((target: string) -> ())?,
+	open_link: ((target: string, ctrl: boolean?) -> ())?,
 	chat_of: ((id: string) -> { title: string, mark: Mark.Name?, status: string?, detail: string? }?)?,
 	open_sender: ((chat: string, title: string) -> ())?,
 	link_menu: ((target: string) -> { Markdown.LinkEntry }?)?,
@@ -566,7 +566,7 @@ type View = {
 	row: Ref?,
 	pictures: ReplyPicture.Pictures?,
 	shown_pictures: ReplyPicture.Pictures?,
-	open: ((target: string) -> ())?,
+	open: ((target: string, ctrl: boolean?) -> ())?,
 	link_menu: ((target: string) -> { Markdown.LinkEntry }?)?,
 	open_subagent: ((sub: any) -> ())?,
 	chat_of: ((id: string) -> { title: string, mark: Mark.Name?, status: string?, detail: string? }?)?,
@@ -759,6 +759,7 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 		end
 		local streaming = now().streaming == true
 		return Markdown {
+			transcript = true,
 			text = words,
 			key = if streaming then `reply:{m.id}:{b.id}` else nil,
 			veil = streaming,
@@ -1147,6 +1148,7 @@ local function reply(
 			}
 		),
 		if m.blocks ~= nil or m.runs ~= nil then nil else Markdown {
+			transcript = true,
 			text = text,
 			key = if row:peek().streaming == true then `reply:{m.id}` else nil,
 			veil = row:peek().streaming == true,
@@ -2226,6 +2228,7 @@ local function Transcript(props: Props): Node
 						w_full = true,
 						if m.sender then sender_line(m, props) else nil,
 						UserMessage {
+							transcript = true,
 							id = m.id,
 							text = m.text,
 							attachments = m.attachments,
@@ -2234,6 +2237,7 @@ local function Transcript(props: Props): Node
 							end,
 							open = props.open_link,
 							link_menu = props.link_menu,
+							link_chip = props.link_chip,
 							pictures = props.sent_pictures,
 							find = if find_for then find_for(`{m.id}:u`) else nil,
 						},

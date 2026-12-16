@@ -130,6 +130,15 @@ end }
 ui.command { id = "themes", title = "Open Themes", run = function()
 	route.settings("themes")
 end }
+ui.command { id = "lunar_graphite", title = "Add Lunar Graphite", run = function()
+	for _, kind in { "light", "dark" } do
+		local p = table.clone(if kind == "light" then data.BUILTIN[1] else data.BUILTIN[2])
+		p.id, p.name, p.entry = `lunar-graphite-{kind}`, `Lunar Graphite {if kind == "light" then "Light" else "Dark"}`, "lunar-graphite"
+		table.insert(model.list, p)
+	end
+	table.insert(model.entries, { id = "lunar-graphite", name = "Lunar Graphite", source = "builtin", variants = { "lunar-graphite-light", "lunar-graphite-dark" } })
+	publish()
+end }
 ui.command { id = "appearance", title = "Open Appearance", run = function()
 	route.settings("appearance")
 end }

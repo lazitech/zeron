@@ -9,21 +9,27 @@ local M = {}
 M.ID = "appshots"
 M.TITLE = "Appshots"
 
-search.index(M.ID, ui.t("settings.appshots.title"), ui.t("settings.appshots.terms"), {
-	{ key = "enabled", title = ui.t("settings.appshots.enabled.label"), terms = ui.t("settings.appshots.enabled.terms") },
-	{ key = "sound", title = ui.t("settings.appshots.sound.label"), terms = ui.t("settings.appshots.sound.terms") },
-	{ key = "shortcut", title = ui.t("settings.appshots.shortcut.label"), terms = ui.t("settings.appshots.shortcut.terms") },
-	{ key = "destination", title = ui.t("settings.appshots.destination.label"), terms = ui.t("settings.appshots.destination.terms") },
-	{ key = "capture", title = ui.t("settings.appshots.capture.label"), terms = ui.t("settings.appshots.capture.terms") },
-	{ key = "text", title = ui.t("settings.appshots.text.label"), terms = ui.t("settings.appshots.text.terms") },
-})
+local function state(): any
+	return Appshots.state:get() or {}
+end
+
+local function shortcut_title(): Message
+	return ui.t(if state().linux_wayland == true then "settings.appshots.shortcut.preferred_label" else "settings.appshots.shortcut.label")
+end
+
+ui.effect(function()
+	search.index(M.ID, ui.t("settings.appshots.title"), ui.t("settings.appshots.terms"), {
+		{ key = "enabled", title = ui.t("settings.appshots.enabled.label"), terms = ui.t("settings.appshots.enabled.terms") },
+		{ key = "sound", title = ui.t("settings.appshots.sound.label"), terms = ui.t("settings.appshots.sound.terms") },
+		{ key = "shortcut", title = shortcut_title(), terms = ui.t("settings.appshots.shortcut.terms") },
+		{ key = "destination", title = ui.t("settings.appshots.destination.label"), terms = ui.t("settings.appshots.destination.terms") },
+		{ key = "capture", title = ui.t("settings.appshots.capture.label"), terms = ui.t("settings.appshots.capture.terms") },
+		{ key = "text", title = ui.t("settings.appshots.text.label"), terms = ui.t("settings.appshots.text.terms") },
+	})
+end)
 
 local function row(key: string, props: any): Node
 	return search.anchor(key, ds.Settings.Row(props))
-end
-
-local function state(): any
-	return Appshots.state:get() or {}
 end
 
 local function badge(ready: () -> boolean, missing: Message): Node
@@ -170,7 +176,9 @@ M.view = ui.component(function(_: {}): Node
 					control = ds.Switch { value = Appshots.sound, label = ui.t("settings.appshots.sound.label") },
 				}),
 				row("shortcut", {
-					label = ui.t("settings.appshots.shortcut.label"),
+					label = function(): string
+						return shortcut_title():get()
+					end,
 					description = function(): string
 						return if shortcut_ready()
 							then ui.t("settings.appshots.shortcut.ready"):get()

@@ -276,6 +276,21 @@ stub_lanes.watch = function(slot: string, id: string?, frozen: boolean?, _chat: 
 		end
 	end
 end
+ui.command { id = "side_file_links", title = "Side chat file links", run = function()
+	local panel = Panel :: any
+	panel.open_file = function(session: any, path: string)
+		note(`lane_file:{session}:{path}`)
+	end
+	local files = require("@app/screens/files/api") :: any
+	files.open_external = function(target: any, path: string): any
+		note(`lane_external:{target.chat}:{target.device}:{target.root}:{path}`)
+		return settled(true, nil)
+	end
+	lanes.view("tab1").messages:set({ {
+		id = "side-links", role = "assistant",
+		text = "[relative](src/lane.rs) [outside](file:///tmp/lane-report.md) `src/inline.rs`",
+	} })
+end }
 local function side_says(fields: { [string]: any })
 	local session = lanes.view("tab1").session
 	local now = table.clone(session:peek() or {})

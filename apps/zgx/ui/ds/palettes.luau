@@ -157,11 +157,12 @@ local STATUS = {
 local SERIES = { teal = 7, amber = 4, rose = 2, violet = 6, lime = 3, sky = 5 }
 
 local function terminal(out: { [string]: any }, p: Palette, dark: boolean, surfaces: { string }, card: string, text: string, accent: string, ensure: (string, string, { string }, number) -> string)
-	out["terminal.background"] = card
+	local background = p.terminal or card
+	out["terminal.background"] = background
 	out["terminal.foreground"] = text
 	out["terminal.cursor"] = accent
 	out["terminal.cursor_text"] = M.on(accent)
-	out["terminal.selection_background"] = M.mix(card, accent, if dark then 0.35 else 0.24)
+	out["terminal.selection_background"] = M.mix(background, accent, if dark then 0.35 else 0.24)
 	out["terminal.selection_foreground"] = text
 	for i, c in p.ansi or {} do
 		local n = i - 1

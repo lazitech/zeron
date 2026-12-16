@@ -9,7 +9,7 @@ local TurnGlue = require("@app/screens/chat/turn_glue")
 local shared = require("@app/screens/chat/shared")
 local prefs = require("@app/screens/settings/prefs")
 local ReplyImages = require("@app/screens/chat/reply_images")
-local FileLinks = require("@app/screens/chat/file_links")
+local TranscriptOpen = require("@app/screens/chat/transcript_open")
 local LinkChips = require("@app/screens/chat/link_chips")
 local LinkMenu = require("@app/screens/chat/link_menu")
 local Find = require("@app/screens/chat/find")
@@ -79,20 +79,9 @@ end
 
 local function Session(id: Id?): Node
 	local which = resolve(id :: any)
-	local function open_link(target: string)
-		local chat = string.match(target, "^zeron%-chat:([%w%-_]+)$")
-		if chat then
-			route.open_session(chat)
-			return
-		end
-		local s = store.session:peek()
-		local r = FileLinks.resolve(target, if s then s.cwd else nil)
-		local panel: any = boundary.load("@app/screens/panel")
-		local id = which()
-		if r and not r.outside and panel and panel.open_file and id then
-			(panel.open_file :: any)(id, r.path, route.project:peek(), { line = r.line, column = r.column, end_line = r.end_line })
-		end
-	end
+	local open_link = TranscriptOpen(which, function(): any
+		return store.session:peek()
+	end)
 	ui.effect(function()
 		store.open(which())
 	end)

@@ -405,10 +405,14 @@ for _, which in { "a", "b" } do
 	}
 end
 local built = generation:peek()
+local aux_at_root = ui.state("test_aux_at_root", 0)
 
 return ui.column {
 	w_full = true,
 	h_full = true,
+	on_aux_click = function(_e: any)
+		aux_at_root:set(aux_at_root:peek() + 1)
+	end,
 	on_focus = function()
 		Panel.focus_moved()
 	end,

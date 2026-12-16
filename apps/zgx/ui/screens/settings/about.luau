@@ -44,6 +44,7 @@ export type About = {
 	engine_build: string?,
 	latest: string?,
 	available: boolean,
+	unmanaged: boolean?,
 	checked_at: number?,
 	error: string?,
 	self_updating: boolean?,
@@ -141,6 +142,9 @@ function M.describe(a: About, doing: string): Update
 		return ui.t(`settings.about.state.{key}`, args):get()
 	end
 	local retry = ui.t("common.retry"):get()
+	if a.unmanaged then
+		return { title = s("source_build"), line = s("source_build_line") }
+	end
 	if a.self_updating then
 		local mine = a.app_version
 		if doing == "checking" then

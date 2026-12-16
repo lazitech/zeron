@@ -268,6 +268,9 @@ local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): 
 		rounded = radius,
 		theme = if radius then { zeron = { icon_button = { radius = control.nest(radius, 1, 6) } } } else nil,
 		tree = {
+			on_aux_navigation = function(e: any)
+				require("@app/screens/shell/route").aux_click(e)
+			end,
 			model = w.model,
 			active = v.active,
 			reveal = v.reveal,

@@ -8,6 +8,7 @@ local ToggleButton = require("@self/toggle_button")
 local Syntax = require("@self/syntax")
 local Motion = require("@self/motion")
 local Links = require("@ds/links")
+local TranscriptLinks = require("@self/transcript_links")
 local Rail = require("@self/rail")
 local FileIcon = require("@self/file_icons")
 local Math = require("@self/math")
@@ -27,7 +28,8 @@ export type Props = {
 	track: ((block: Ref) -> () -> ())?,
 	image: ((src: string) -> string?)?,
 	image_size: ((src: string) -> (number?, number?))?,
-	open: ((target: string) -> ())?,
+	open: ((target: string, ctrl: boolean?) -> ())?,
+	transcript: boolean?,
 	link_menu: ((target: string) -> { Links.Entry }?)?,
 	link_chip: ((target: string) -> { file: boolean?, skill: string? }?)?,
 	attached: { [string]: { kind: string, icon: string? } }?,
@@ -301,7 +303,8 @@ type Ctx = {
 	veil_seed: boolean?,
 	image: ((src: string) -> string?)?,
 	image_size: ((src: string) -> (number?, number?))?,
-	open: ((target: string) -> ())?,
+	open: ((target: string, ctrl: boolean?) -> ())?,
+	transcript: boolean?,
 	link_menu: ((target: string) -> { Links.Entry }?)?,
 	link_chip: ((target: string) -> { file: boolean?, skill: string? }?)?,
 	attached: { [string]: { kind: string, icon: string? } }?,
@@ -697,6 +700,13 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 			r.x = if run.x ~= "" then run.x else (string.match(run.img, "([^/]+)$") or run.img)
 			r.a = run.a or run.img
 		end
+		if ctx and ctx.transcript and r.c and not r.a then
+			local chip = if ctx.link_chip then ctx.link_chip(r.x) else nil
+			if Links.web(r.x) or (chip and chip.file ~= nil) then
+				r = table.clone(r)
+				r.a = r.x
+			end
+		end
 		local span: { [any]: any } = { r.x, literal = true }
 		if r.b then
 			span.weight = ui.raw(600, "semibold; a span's weight takes no token")
@@ -747,7 +757,12 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 				local target = r.a
 				local open = if ctx then ctx.open else nil
 				local asked = if ctx then ctx.link_menu else nil
-				if opens(target) then
+				if ctx and ctx.transcript then
+					span.href = target
+					span.on_click = function(e: any): boolean
+						return TranscriptLinks.click(target, e and e.ctrl == true, open)
+					end
+				elseif opens(target) then
 					span.href = target
 					span.on_click = function(): boolean
 						return Links.take(target)
@@ -762,6 +777,9 @@ local function runs_now(list: { MarkdownRun }, style: { [string]: any }?, ctx: C
 				if opens(target) or open or asked then
 					span.context_menu = Links.menu_for(target, function(): { Links.Entry }?
 						local own = if asked then asked(target) else nil
+						if own == nil and ctx and ctx.transcript and Links.web(target) then
+							return TranscriptLinks.menu(target)
+						end
 						if own ~= nil or opens(target) then
 							return own
 						end
@@ -1653,8 +1671,8 @@ end
 return function(props: Props): Node
 	local text = props.text
 	local opts: MarkdownOptions = { key = props.key, breaks = props.breaks }
-	local ctx: Ctx? = if props.image or props.open or props.link_menu or props.link_chip or props.attached or props.task or props.pictures or props.small
-		then { image = props.image, image_size = props.image_size, open = props.open, link_menu = props.link_menu, link_chip = props.link_chip, attached = props.attached, task = props.task, tasks = {}, pictures = props.pictures, group = props.group, small = props.small }
+	local ctx: Ctx? = if props.transcript or props.image or props.open or props.link_menu or props.link_chip or props.attached or props.task or props.pictures or props.small
+		then { transcript = props.transcript, image = props.image, image_size = props.image_size, open = props.open, link_menu = props.link_menu, link_chip = props.link_chip, attached = props.attached, task = props.task, tasks = {}, pictures = props.pictures, group = props.group, small = props.small }
 		else nil
 	if type(text) == "function" then
 		ctx = ctx or { tasks = {} }

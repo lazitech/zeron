@@ -452,6 +452,14 @@ local function about(app: any, fields: { [string]: any })
 	app:frames(6)
 end
 
+test("About explains that a source build is updated manually", function()
+	local app = open(ABOUT)
+	about(app, { unmanaged = true, engine_version = "0.2.131", latest = "9.0.0", available = false })
+	expect(shows(app, PAGE, "Source build")).to_be(true)
+	expect(shows(app, PAGE, "Update this build manually.")).to_be(true)
+	expect(shows(app, PAGE, "Zeron is up to date")).to_be(false)
+end)
+
 test("About says which Zeron this is, and that this app isn't what updates", function()
 	local app = open(ABOUT)
 	about(app, {})

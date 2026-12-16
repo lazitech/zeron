@@ -1833,6 +1833,10 @@ sessions_stub.link = function(id: string): any
 	return settled(`zeron://open/chat/{id}?workspace=w1`)
 end
 local files_stub = (require :: any)("@app/screens/files/api")
+files_stub.open_external = function(target: any, path: string): any
+	note(`external_file:{target.chat}:{path}`)
+	return settled(nil)
+end
 files_stub.reveal = function(target: any, path: string): any
 	note(`reveal:{target.chat}:{target.root}:{path}`)
 	return settled(nil)
@@ -1853,7 +1857,8 @@ ui.command {
 		}
 		local reply = "The fix is in [the parser](src/parse.rs#L12) and [the host](/work/atlas/src/main.rs:40). "
 			.. "Not [this one](/etc/hosts.conf), nor [the docs](https://example.com/a.rs). "
-			.. "PR: **https://github.com/zeronsh/example/pull/1**."
+			.. "PR: **https://github.com/zeronsh/example/pull/1**. "
+			.. "A [report](file:///tmp/report%20draft.md#L9) and `src/inline.rs` and `https://example.com/code`."
 		store.messages:push {
 			id = "la1",
 			role = "assistant",

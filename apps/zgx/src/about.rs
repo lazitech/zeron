@@ -447,6 +447,14 @@ impl About {
     }
 
     fn available(&self) -> bool {
+        self.available_for(&zeron_update::detect_install())
+    }
+
+    fn available_for(&self, install: &InstallKind) -> bool {
+        // Source builds are maintained manually and should not offer updates.
+        if matches!(install, InstallKind::Unmanaged) {
+            return false;
+        }
         if let Some(desktop) = self.desktop.borrow().as_ref() {
             return desktop.available().is_some();
         }
@@ -479,6 +487,7 @@ impl About {
             ("app_version", Value::from(APP_VERSION)),
             ("app_build", Value::from(app_build().as_str())),
             ("available", Value::Bool(self.available())),
+            ("unmanaged", Value::Bool(matches!(zeron_update::detect_install(), InstallKind::Unmanaged))),
             ("self_updating", Value::Bool(false)),
             ("channels", Value::Bool(false)),
             ("switch", Value::Bool(false)),
@@ -571,10 +580,12 @@ mod tests {
     fn the_newest_known_version_is_the_engine_s_or_a_later_check() {
         let about = About::default();
         *about.status.borrow_mut() = json!({ "currentVersion": "0.2.130", "latestVersion": "0.2.130", "updateAvailable": false, "checkedAt": 5 });
-        assert!(!about.available());
+        let install = InstallKind::Managed { app_root: PathBuf::from("/example") };
+        assert!(!about.available_for(&install));
         *about.checked.borrow_mut() = Some(("0.2.131".into(), 10));
         assert_eq!(about.latest().as_deref(), Some("0.2.131"));
-        assert!(about.available());
+        assert!(about.available_for(&install));
+        assert!(!about.available_for(&InstallKind::Unmanaged));
     }
 
     #[test]

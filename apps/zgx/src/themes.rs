@@ -155,6 +155,32 @@ mod tests {
     }
 
     #[test]
+    fn lunar_graphite_is_listed_for_both_schemes_with_its_authored_palette() {
+        let dir = data("lunar-choice");
+        let choice = catalog::choose(&dir, &json!({ "dark": "lunar-graphite-dark", "light": "lunar-graphite-light" })).unwrap();
+        assert_eq!(chosen(&dir), choice);
+        let described = describe(&CustomThemeLibrary::default(), &[], &choice, None);
+        assert_eq!(described["chosen"]["dark"], "lunar-graphite-dark");
+        assert_eq!(described["chosen"]["light"], "lunar-graphite-light");
+        let entry = described["entries"].as_array().unwrap().iter().find(|e| e["id"] == "lunar-graphite").unwrap();
+        assert_eq!(entry["source"], "builtin");
+        for (kind, background, text, accent) in [
+            ("dark", "#232527", "#f2f2ee", "#a4c9be"),
+            ("light", "#eff0ed", "#111813", "#326f60"),
+        ] {
+            let id = format!("lunar-graphite-{kind}");
+            assert!(entry["variants"].as_array().unwrap().iter().any(|v| v.as_str() == Some(id.as_str())));
+            let p = described["list"].as_array().unwrap().iter().find(|p| p["id"] == id).unwrap();
+            assert_eq!(p["kind"], kind);
+            assert_eq!(p["background"], background);
+            assert_eq!(p["text"], text);
+            assert_eq!(p["accent"], accent);
+            assert_eq!(p["syntax"].as_array().unwrap().len(), 12);
+            assert_eq!(p["ansi"].as_array().unwrap().len(), 16);
+        }
+    }
+
+    #[test]
     fn an_extension_folder_imports_too() {
         let dir = data("folder");
         let ext = dir.join("harbor-ext");
@@ -272,6 +298,24 @@ mod tests {
             out[if v.appearance.is_dark() { "dark" } else { "light" }] = palette(v, &theme.id);
         }
         out
+    }
+
+    #[test]
+    fn lunar_graphite_wears_its_surfaces_and_terminal_background() {
+        let rig = Rig::new();
+        let theme = find_builtin("lunar-graphite").unwrap();
+        let slots = slots_of(&theme);
+        for kind in ["light", "dark"] {
+            let report = rig.wear(&slots, kind);
+            for (role, field) in [
+                ("zeron.window", "background"),
+                ("text.primary", "text"),
+                ("accent", "accent"),
+                ("terminal.background", "terminal"),
+            ] {
+                assert!(same(report["resolved"][role].as_str().unwrap(), slots[kind][field].as_str().unwrap()), "{kind} {role}: {report}");
+            }
+        }
     }
 
     #[test]

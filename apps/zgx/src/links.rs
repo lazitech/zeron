@@ -1,3 +1,6 @@
+#[path = "transcript_files.rs"]
+pub(crate) mod transcript_files;
+
 use std::cell::{Cell, RefCell};
 
 use zgx_script::{ScriptHost, Shared, Value};

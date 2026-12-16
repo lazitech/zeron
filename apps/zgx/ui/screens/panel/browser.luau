@@ -1457,6 +1457,13 @@ Page = ui.component(function(props: Props): Node
 		w_full = true,
 		grow = 1,
 		min_h = 0,
+		on_aux_click = function(e: any)
+			if e.button == 4 then
+				web:back()
+			elseif e.button == 5 then
+				web:forward()
+			end
+		end,
 		on_key = function(e: any): boolean?
 			if e.key == "Escape" and not (e.shift or e.cmd or e.alt or e.ctrl) and dismiss() then
 				return true
