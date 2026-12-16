@@ -229,6 +229,38 @@ fn cached(path: &Path, cache: &Path, resolution: u32) -> Result<(PathBuf, u32, u
     Ok((target, nw, nh))
 }
 
+/// Keep a GIF's animation when its logical canvas fits the treatment. Larger
+/// GIFs and other formats use the bounded raster cache, as do thumbnails.
+fn render(path: &Path, cache: &Path, resolution: u32) -> Result<(PathBuf, u32, u32), String> {
+    let meta = std::fs::metadata(path).map_err(|_| "not_found")?;
+    if !meta.is_file() || meta.len() > MAX_BYTES {
+        return Err("invalid".into());
+    }
+    let mut file = std::fs::File::open(path).map_err(|_| "not_found")?;
+    let mut header = [0; 10];
+    if file.read_exact(&mut header).is_ok() {
+        if let Some((w, h)) = gif_dimensions(&header) {
+            checked_dimensions(w, h)?;
+            if w <= resolution && h <= resolution {
+                let mut bytes = Vec::new();
+                file = std::fs::File::open(path).map_err(|_| "not_found")?;
+                file.take(MAX_BYTES + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(|_| "failed")?;
+                if bytes.len() as u64 > MAX_BYTES {
+                    return Err("invalid".into());
+                }
+                let decoded = zgx_gpu::assets::decode_image(&bytes).map_err(|_| "invalid")?;
+                if decoded.width() != w || decoded.height() != h {
+                    return Err("invalid".into());
+                }
+                return Ok((path.to_path_buf(), w, h));
+            }
+        }
+    }
+    cached(path, cache, resolution)
+}
+
 fn scan(folder: &Path, cache: &Path) -> Result<Vec<serde_json::Value>, String> {
     let manifest = manifest(folder);
     let mut paths: Vec<_> = std::fs::read_dir(folder)
@@ -393,7 +425,7 @@ pub fn install(host: &ScriptHost, dialogs: zgx_desktop::FileDialogs) {
             let data = crate::engine::data_dir().ok_or("failed")?;
             let resolution = if effect == "none" { 4096 } else { 2048 };
             let (path, w, h) = worker(move || {
-                cached(
+                render(
                     Path::new(&path),
                     &data.join("cache/wallpaper-renders"),
                     resolution,
@@ -418,6 +450,46 @@ mod tests {
         71, 73, 70, 56, 55, 97, 3, 0, 2, 0, 129, 0, 0, 255, 10, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 44,
         0, 0, 0, 0, 3, 0, 2, 0, 0, 8, 6, 0, 1, 8, 28, 24, 16, 0, 59,
     ];
+    // Generated 3×2 GIF with two different frames and a looping extension.
+    const ANIMATED_GIF: &[u8] = &[
+        71, 73, 70, 56, 57, 97, 3, 0, 2, 0, 129, 0, 0, 255, 10, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 33,
+        255, 11, 78, 69, 84, 83, 67, 65, 80, 69, 50, 46, 48, 3, 1, 0, 0, 0, 33, 249, 4, 0, 12, 0,
+        0, 0, 44, 0, 0, 0, 0, 3, 0, 2, 0, 0, 8, 6, 0, 1, 8, 28, 24, 16, 0, 33, 249, 4, 1, 12, 0, 1,
+        0, 44, 0, 0, 0, 0, 3, 0, 2, 0, 129, 20, 10, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 6, 0, 1, 8,
+        28, 24, 16, 0, 59,
+    ];
+
+    #[test]
+    fn animated_gif_keeps_original_only_when_it_fits_the_treatment() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("animated.gif");
+        let cache = dir.path().join("cache");
+        std::fs::write(&source, ANIMATED_GIF).unwrap();
+        let decoded = zgx_gpu::assets::decode_image(ANIMATED_GIF).unwrap();
+        assert_eq!(decoded.animation().unwrap().len(), 2);
+        for limit in [2048, 4096] {
+            let (shown, w, h) = render(&source, &cache, limit).unwrap();
+            assert_eq!((shown, w, h), (source.clone(), 3, 2));
+        }
+
+        // Enlarge the logical canvas, keeping the two tiny generated frames.
+        let mut large = ANIMATED_GIF.to_vec();
+        large[6..8].copy_from_slice(&4097u16.to_le_bytes());
+        std::fs::write(&source, large).unwrap();
+        for limit in [2048, 4096] {
+            let (shown, w, h) = render(&source, &cache, limit).unwrap();
+            assert_ne!(shown, source);
+            assert_eq!(w, limit);
+            assert!(h <= 2);
+            assert_eq!(image::image_dimensions(shown).unwrap(), (w, h));
+        }
+        // The bounds differ between original and filtered treatments.
+        let mut intermediate = ANIMATED_GIF.to_vec();
+        intermediate[6..8].copy_from_slice(&3000u16.to_le_bytes());
+        std::fs::write(&source, intermediate).unwrap();
+        assert_eq!(render(&source, &cache, 4096).unwrap().0, source);
+        assert_ne!(render(&source, &cache, 2048).unwrap().0, source);
+    }
     fn image(path: &Path, w: u32, h: u32) {
         let mut out = Vec::new();
         let mut encoder = png::Encoder::new(&mut out, w, h);

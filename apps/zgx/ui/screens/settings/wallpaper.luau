@@ -44,16 +44,15 @@ function M.forget_unused(path: string)
 end
 
 function M.choose()
-	local request = appearance.begin_choice()
 	host.open_files({
 		title = ui.t("settings.appearance.wallpaper.choose_title"):get(),
 		filters = { { ui.t("settings.appearance.wallpaper.images"):get(), { "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff" } } },
 	}):after(function(files: { File })
-		if request ~= appearance.revision:peek() then return end
 		local f = files[1]
 		if not f then
 			return
 		end
+		local request = appearance.begin_choice()
 		host.call("wallpaper.keep", { path = f.path }):after(function(kept: any)
 			if request ~= appearance.revision:peek() then
 				M.forget_unused(kept.path)

@@ -91,3 +91,23 @@ test("Lunar wallpaper: legacy migration retries errors and respects a newer choi
 	expect(app:state("legacy_fixture_forgotten")).to_be("/managed/legacy.png")
 	expect(app:error()).to_be_nil()
 end)
+
+test("Lunar wallpaper: cancelling the picker leaves pending migration intact", function()
+	for _, finish_before_cancel in { false, true } do
+		local app = mount("wallpaper_migration_fixture.luau")
+		app:frames(2)
+		local revision = app:state("shell_wallpaper_revision")
+		app:command("legacy.pick")
+		expect(app:state("shell_wallpaper_revision")).to_be(revision)
+		if finish_before_cancel then app:command("legacy.deliver") end
+		local before_cancel = app:state("shell_wallpaper_revision")
+		app:command("legacy.cancel_picker")
+		expect(app:state("shell_wallpaper_revision")).to_be(before_cancel)
+		if not finish_before_cancel then app:command("legacy.deliver") end
+		app:frames(2)
+		expect(app:state("shell_wallpaper")).to_be("image")
+		expect(app:state("shell_wallpaper_image").source).to_be("/test/moon.png")
+		expect(app:state("legacy_fixture_forgotten")).to_be("")
+		expect(app:error()).to_be_nil()
+	end
+end)

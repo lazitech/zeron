@@ -92,6 +92,9 @@ malformed or unsupported manifests fall back to ordinary folder scanning.
 Imports retain a managed source, while previews and 4096/2048-pixel render
 copies live in the current engine profile's cache. Source identity, file size,
 modification time and resolution form each cache key. Images are never enlarged.
+Animated GIFs that fit the active treatment's limit retain their animation;
+larger GIFs use a bounded first-frame image. Filtered effects may show an
+animated GIF as a static frame if the renderer cannot animate that effect.
 
 `screens/shell/homepage_wallpaper.luau` draws the photograph behind the shell.
 Its title strip spans the window and its sidebar starts below that strip,
