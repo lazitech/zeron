@@ -8,8 +8,7 @@ use serde::Deserialize;
 use serde_json::json;
 use zgx_script::{ScriptHost, Value};
 
-#[cfg(test)]
-const IMPORT_MAX_BYTES: u64 = 24 * 1024 * 1024;
+pub(crate) const IMPORT_MAX_BYTES: u64 = 24 * 1024 * 1024;
 // Preserve the previous decoder's source allocation ceiling for existing files.
 pub(crate) const MAX_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_MANIFEST: u64 = 256 * 1024;
@@ -289,7 +288,11 @@ fn scan(folder: &Path, cache: &Path) -> Result<Vec<serde_json::Value>, String> {
         .map_err(|_| "not_found")?
         .flatten()
         .map(|e| e.path())
-        .filter(|p| supported(p) && p.is_file())
+        .filter(|p| {
+            supported(p)
+                && p.metadata()
+                    .is_ok_and(|meta| meta.is_file() && meta.len() <= IMPORT_MAX_BYTES)
+        })
         .collect();
     paths.sort_by_cached_key(|p| {
         let name = p
@@ -656,6 +659,34 @@ mod tests {
             GIF
         );
         assert!(decode(&GIF[..10]).is_err());
+    }
+    #[test]
+    fn gallery_excludes_valid_images_over_the_import_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("images");
+        std::fs::create_dir(&folder).unwrap();
+        let large = folder.join("a-large.png");
+        image(&large, 8, 4);
+        // A valid image under the managed-display allowance, but too big to import.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&large)
+            .unwrap()
+            .set_len(30 * 1024 * 1024)
+            .unwrap();
+        let small = folder.join("z-small.png");
+        image(&small, 8, 4);
+
+        let cache = dir.path().join("cache");
+        let entries = scan(&folder, &cache).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["path"], small.to_string_lossy().as_ref());
+
+        // Oversized candidates sorted first must not consume the gallery's slots.
+        for i in 1..MAX_ENTRIES {
+            std::fs::hard_link(&large, folder.join(format!("a-large-{i}.png"))).unwrap();
+        }
+        assert_eq!(scan(&folder, &cache).unwrap(), entries);
     }
     #[test]
     fn scan_manifest_order_fallback_and_limits() {

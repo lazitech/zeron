@@ -268,7 +268,6 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     });
 }
 
-const WALLPAPER_MAX_BYTES: u64 = 24 * 1024 * 1024;
 const WALLPAPER_DIR: &str = "new-chat-backgrounds";
 
 #[derive(Debug)]
@@ -286,7 +285,7 @@ fn kept_size(w: u32, h: u32, screen: Option<(u32, u32)>) -> Option<(u32, u32)> {
 }
 
 pub(crate) fn keep_wallpaper(path: &str, dir: &std::path::Path, screen: Option<(u32, u32)>) -> Result<KeptWallpaper, String> {
-    keep_wallpaper_with_limit(path, dir, screen, WALLPAPER_MAX_BYTES)
+    keep_wallpaper_with_limit(path, dir, screen, crate::wallpaper_library::IMPORT_MAX_BYTES)
 }
 
 pub(crate) fn keep_legacy_wallpaper(path: &str, dir: &std::path::Path) -> Result<KeptWallpaper, String> {
