@@ -468,6 +468,7 @@ local function Composer(): Node
 		return if lane and id and lane == `split-{id}` then lane else nil
 	end
 	local asks = Asks.bind {
+		choice_key = "main",
 		id = function(): string?
 			return session_id:peek()
 		end,
@@ -793,6 +794,7 @@ local function Composer(): Node
 			ZeronCommands.run(zeron, session_id:peek())
 			return
 		end
+		asks.message_sent()
 		local raw_quotes = shared.quotes:peek()
 		local typed, carried, raw_draft, raw_atoms = shared.take()
 		local native = Invocations.encode(ComposerAtoms.encode(raw_draft, raw_atoms))
@@ -1361,6 +1363,7 @@ local function Composer(): Node
 				end)
 			end,
 			question = asks.question,
+			answer_text = asks.answer_text,
 			chosen = asks.chosen,
 			on_pick = asks.on_pick,
 			on_answer = asks.on_answer,

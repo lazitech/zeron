@@ -676,7 +676,9 @@
         "input": "Input tokens",
         "output": "Output tokens",
         "cache": "Cache hit rate"
-      }
+      },
+      "send_answer": "Send answer",
+      "codex_question": "Codex question"
     },
     "markdown": {
       "fit_content": "Fit content",
