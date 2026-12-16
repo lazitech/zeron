@@ -3,6 +3,14 @@ use serde_json::Value as Json;
 use zeron_proto::GoalSnapshot;
 use zgx_script::Value;
 
+/// Native control results can push an active reply outside the retained tail.
+pub(crate) fn entry_in_flight(entry: &Json) -> bool {
+    entry["status"].as_str() == Some("streaming")
+        || entry["parts"].as_array().into_iter().flatten().any(|part| {
+            part["kind"].as_str() == Some("tool") && part["resolved"].as_bool() == Some(false)
+        })
+}
+
 pub(crate) const ATTACHMENTS_ERROR: &str = "Codex goal commands cannot include attachments; send them in a separate prompt";
 pub(crate) const SKILLS_ERROR: &str = "Codex goals cannot include skill selections; send them in a separate prompt";
 

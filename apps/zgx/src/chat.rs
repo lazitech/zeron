@@ -128,6 +128,9 @@ impl Entry {
     }
 
     fn take_json(&mut self) -> Option<Json> {
+        if self.json.as_ref().is_some_and(crate::goal_snapshot::entry_in_flight) {
+            return None;
+        }
         self.codex_dispatches = self.flow_dispatches();
         self.json.take()
     }
@@ -415,6 +418,7 @@ pub(crate) fn built_as_shown(entry: &Json, model: Option<&str>) -> (Option<Value
 }
 
 fn built_for(entry: &Json, context: &Rc<RowContext>, fold: bool) -> Built {
+    let fold = fold && !crate::goal_snapshot::entry_in_flight(entry);
     let RowContext { doc, device, model } = &**context;
     let row = built_entry(entry, doc, device.as_deref(), model.as_deref());
     let subagents = row.as_ref().and_then(subagents_in);
@@ -427,7 +431,7 @@ fn built_for(entry: &Json, context: &Rc<RowContext>, fold: bool) -> Built {
     };
     let mut folded = 0;
     let row = match row {
-        Some(_) if fold && entry["status"].as_str() != Some("streaming") => match (entry["id"].as_str(), serde_json::to_vec(entry)) {
+        Some(_) if fold => match (entry["id"].as_str(), serde_json::to_vec(entry)) {
             (Some(id), Ok(bytes)) => Some(Value::folded(
                 id.into(),
                 FoldedEntry {
@@ -3580,7 +3584,6 @@ impl View {
             // still-streaming assistant entry. Keep publishing that entry's
             // live text until it finishes, even when it is no longer last.
             match open.as_ref().and_then(|o| o.entries.iter().rev()
-                .take_while(|e| e.json.is_some())
                 .filter_map(|e| e.json.as_ref())
                 .find(|e| e["role"].as_str() == Some("assistant") && e["status"].as_str() == Some("streaming"))) {
                 Some(json) => draft_of(json),
@@ -7677,6 +7680,10 @@ fn base64(bytes: &[u8]) -> String {
 mod pending_tests;
 
 #[cfg(test)]
+#[path = "goal_stream_tests.rs"]
+mod goal_stream_tests;
+
+#[cfg(test)]
 #[path = "chat_stream_tests.rs"]
 mod stream_tests;
 
@@ -7823,7 +7830,11 @@ mod tests {
         let mut older = None;
         let mut settled = entries.pop().unwrap();
         super::settle(&mut settled, 0, &mut older);
-        assert_eq!((settled.sum(), settled.json_bytes()), (patched.0, 0));
+        assert_eq!((settled.sum(), settled.json_bytes()), patched, "a streaming entry stays editable");
+        settled.json_mut().unwrap()["status"] = serde_json::json!("complete");
+        let completed_sum = settled.sum();
+        super::settle(&mut settled, 0, &mut older);
+        assert_eq!((settled.sum(), settled.json_bytes()), (completed_sum, 0));
     }
 
     #[test]
