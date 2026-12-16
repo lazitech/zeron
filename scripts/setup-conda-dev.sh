@@ -28,10 +28,14 @@ pkg_config_path="/usr/lib/${host_triplet}/pkgconfig:/usr/lib/pkgconfig:/usr/shar
   "CARGO_HOME=$prefix" \
   "RUSTUP_HOME=$prefix/share/rustup" \
   "PKG_CONFIG_PATH=$pkg_config_path" \
-  "PKG_CONFIG=/usr/bin/pkg-config"
+  "PKG_CONFIG=/usr/bin/pkg-config" \
+  "LUAU_CXXFLAGS=-DNDEBUG" \
+  "CARGO_INCREMENTAL=0" \
+  "CARGO_BUILD_JOBS=8" \
+  "ZGX_CLI_ROOT=${ZGX_CLI_ROOT:-$HOME/.local/share/zgx-cli}"
 
 # Make rustup use the just-created environment for its initial installation.
-CONDA_PREFIX="$prefix" "$repo_root/scripts/bootstrap-conda-rust.sh"
+CONDA_PREFIX="$prefix" "$repo_root/scripts/bootstrap-conda-rust.sh" "$@"
 
 cat <<EOF
 

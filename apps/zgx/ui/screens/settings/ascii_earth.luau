@@ -18,7 +18,7 @@ function M.Rows(): Node
 			if type(source) == "table" then earth.source:set(source) end
 		end, function() end)
 	end)
-	return ui.column {
+	return search.anchor("ascii_earth_live", ui.column {
 		w_full = true,
 		search.anchor("ascii_earth", ds.Settings.Row {
 			label = ui.t("settings.appearance.earth.label"),
@@ -30,18 +30,18 @@ function M.Rows(): Node
 		}),
 		ui.show(function(): boolean return appearance.earth_enabled:get() end, ui.column {
 			w_full = true,
-			search.anchor("ascii_earth_live", ds.Settings.Row {
+			ds.Settings.Row {
 				label = ui.t("settings.appearance.earth.live"),
 				description = ui.t("settings.appearance.earth.live_description"),
 				control = ds.Switch { value = appearance.earth_live, label = ui.t("settings.appearance.earth.live") },
-			}),
+			},
 			ui.column {
 				w_full = true, px = ds.Settings.inset(), pb = "$space.4", gap = "$space.1",
 				ui.text { earth.source_text, text_size = "$font.size.sm", color = "$text.secondary", wrap = true },
 				ui.text { ui.t("settings.appearance.earth.attribution"), text_size = "$font.size.xs", color = "$text.secondary", wrap = true },
 			},
 		}),
-	}
+	})
 end
 
 return M

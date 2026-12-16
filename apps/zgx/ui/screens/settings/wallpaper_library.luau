@@ -3,6 +3,7 @@ local ds = require("@ds")
 local appearance = require("@app/screens/shell/appearance")
 local host = require("@app/screens/settings/host")
 local wallpaper = require("@app/screens/settings/wallpaper")
+local search = require("@app/screens/settings/search")
 
 local M = {}
 M.folder = ui.persist("wallpaper_library_folder", "")
@@ -117,7 +118,7 @@ function M.view(): Node
 				-- module's generation proves that a scan has actually been started.
 				if status == "" or (status == "loading" and generation == 0) then M.refresh() end
 			end,
-			ui.row {
+			search.anchor("wallpaper_folder", ui.row {
 				w_full = true, items = "center", gap = "$space.2",
 				ui.column {
 					grow = 1, min_w = 0,
@@ -125,8 +126,8 @@ function M.view(): Node
 					ui.text { function(): string return M.folder:get() end, literal = true, text_size = "$font.size.xs", color = "$text.secondary", wrap = true },
 				},
 				ds.Button { ui.t("settings.appearance.library.choose_folder"), tone = "secondary", size = "sm", on_click = M.choose_folder },
-				ds.Button { ui.t("settings.appearance.library.refresh"), tone = "secondary", size = "sm", on_click = M.refresh },
-			},
+				search.anchor("wallpaper_refresh", ds.Button { ui.t("settings.appearance.library.refresh"), tone = "secondary", size = "sm", on_click = M.refresh }, true),
+			}),
 			ui.show(function(): boolean return wallpaper.problem:get() ~= "" end, ds.Hint { function(): string return wallpaper.problem_text() end }),
 			ui.show(function(): boolean return M.status:get() == "loading" end, ds.Hint { ui.t("settings.appearance.library.loading") }),
 			ui.show(function(): boolean return M.status:get() == "failed" end, ds.Hint { ui.t("settings.appearance.library.failed") }),

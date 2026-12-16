@@ -146,7 +146,11 @@ end)
 
 local lit_timer: (() -> ())? = nil
 function M.open(hit: Hit)
-	route.settings(hit.page)
+	if hit.page == "statistics" then
+		route.statistics()
+	else
+		route.settings(hit.page)
+	end
 	if lit_timer then
 		lit_timer()
 		lit_timer = nil
