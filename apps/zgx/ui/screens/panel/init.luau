@@ -343,9 +343,16 @@ local read = control.value :: (v: any) -> any
 local base_name = require("@app/screens/files/paths").base_name
 local SessionRow = require("@ds/session_row")
 
-function M.tab_with_file(key: string, path: string, except: string?): string?
+local function same_file_session(a: any, b: any): boolean
+	if a == nil or b == nil then
+		return a == b
+	end
+	return a.id == b.id and a.device == b.device and a.cwd == b.cwd
+end
+
+function M.tab_with_file(key: string, path: string, except: string?, file_session: any?): string?
 	for _, t in state.of(key).tabs do
-		if t.kind == "files" and t.id ~= except then
+		if t.kind == "files" and t.id ~= except and same_file_session(t.file_session, file_session) then
 			local shown = Files.tab_file(t.id)
 			if (shown or t.path) == path then
 				return t.id
@@ -355,22 +362,22 @@ function M.tab_with_file(key: string, path: string, except: string?): string?
 	return nil
 end
 
-function M.open_file(session: any, path: string, project: any?, at: any?)
+function M.open_file(session: any, path: string, project: any?, at: any?, file_session: any?)
 	local k = state.key(session, project)
 	if not k then
 		return
 	end
-	local other = M.tab_with_file(k, path)
+	local other = M.tab_with_file(k, path, nil, file_session)
 	local s = state.of(k)
 	local active = if s.active then state.find(k, s.active) else nil
 	local shown: string
 	if other then
 		state.activate(k, other)
 		shown = other
-	elseif active and active.kind == "files" and Files.show_in_tab(active.id, path) then
+	elseif active and active.kind == "files" and same_file_session(active.file_session, file_session) and Files.show_in_tab(active.id, path) then
 		shown = active.id
 	else
-		shown = state.open(k, "files", { path = path })
+		shown = state.open(k, "files", { path = path, file_session = file_session })
 	end
 	if at ~= nil and Files.show_line then
 		Files.show_line(shown, path, at)
@@ -807,7 +814,7 @@ M.Panel = ui.component(function(props: Props): Node
 					if tab.kind == "files" then
 						local path = Files.tab_file(id) or tab.path
 						if path then
-							local target = FilePaths.target_of(project, session)
+							local target = if tab.file_session then FilePaths.target_of(nil, tab.file_session) else FilePaths.target_of(project, session)
 							payload.paths = { path }
 							payload.root = if target then target.root else nil
 						end
@@ -1167,13 +1174,14 @@ M.Panel = ui.component(function(props: Props): Node
 		end
 		if tab.kind == "files" then
 			return Files.Tab {
-				project = project,
-				session = session,
+				project = if tab.file_session then nil else project,
+				session = tab.file_session or session,
+				workspace_scope = if tab.file_session then tab.file_session.id else nil,
 				view = tab.id,
 				initial = tab.path,
 				escape_hint = ui.t("panel.escape_hint"):get(),
 				open_elsewhere = function(path: string): boolean
-					local other = M.tab_with_file(k, path, tab.id)
+					local other = M.tab_with_file(k, path, tab.id, tab.file_session)
 					if other then
 						state.activate(k, other)
 						return true
@@ -1181,11 +1189,11 @@ M.Panel = ui.component(function(props: Props): Node
 					return false
 				end,
 				on_open_in_new_tab = function(path: string)
-					local other = M.tab_with_file(k, path)
+					local other = M.tab_with_file(k, path, nil, tab.file_session)
 					if other then
 						state.activate(k, other)
 					else
-						state.open(k, "files", { path = path })
+						state.open(k, "files", { path = path, file_session = tab.file_session })
 					end
 				end,
 			}

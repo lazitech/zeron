@@ -838,7 +838,13 @@ local function component(props: Props): Node
 					end),
 					FadeText {
 						function(): string
-							return if props.root then `{props.root}/{path()}` else path()
+							local d = doc()
+							if d and d.absolute then
+								return d.absolute
+							end
+							local p = path()
+							return if props.root and string.sub(p, 1, 1) ~= "/" and not string.match(p, "^%a:[/\\]") and string.sub(p, 1, 2) ~= "\\\\"
+								then `{props.root}/{p}` else p
 						end,
 						min_w = 0,
 						font = "$font.mono",

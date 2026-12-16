@@ -1017,7 +1017,7 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		then function()
 			route.open_session(chat)
 		end
-		else nil)
+		else nil, true)
 	local draft = ui.state(`chat_lane_draft_{chat}`, "")
 	local quotes = ui.state(`chat_lane_quotes_{chat}`, {} :: { [string]: string })
 	local function quote(q: any)

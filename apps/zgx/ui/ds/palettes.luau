@@ -156,18 +156,22 @@ local STATUS = {
 
 local SERIES = { teal = 7, amber = 4, rose = 2, violet = 6, lime = 3, sky = 5 }
 
-local function terminal(out: { [string]: any }, p: Palette, dark: boolean, surfaces: { string }, card: string, text: string, accent: string, ensure: (string, string, { string }, number) -> string)
+local function terminal(out: { [string]: any }, p: Palette, card: string, ensure: (string, string, { string }, number) -> string)
 	local background = p.terminal or card
+	local dark = M.contrast(WHITE, background) >= M.contrast(BLACK, background)
+	local text = ensure("terminal.foreground", p.text, { background }, 4.5)
+	local accent = ensure("terminal.cursor", p.accent, { background }, 3)
+	local selection = M.mix(background, accent, if dark then 0.35 else 0.24)
 	out["terminal.background"] = background
 	out["terminal.foreground"] = text
 	out["terminal.cursor"] = accent
 	out["terminal.cursor_text"] = M.on(accent)
-	out["terminal.selection_background"] = M.mix(background, accent, if dark then 0.35 else 0.24)
-	out["terminal.selection_foreground"] = text
+	out["terminal.selection_background"] = selection
+	out["terminal.selection_foreground"] = ensure("terminal.selection_foreground", text, { selection }, 4.5)
 	for i, c in p.ansi or {} do
 		local n = i - 1
 		local dim = if dark then n == 0 or n == 8 else n == 7 or n == 15
-		out[`terminal.ansi.{n}`] = ensure(`terminal.ansi.{n}`, c, surfaces, if dim then 3 else 4.5)
+		out[`terminal.ansi.{n}`] = ensure(`terminal.ansi.{n}`, c, { background }, if dim then 3 else 4.5)
 	end
 end
 
@@ -187,9 +191,8 @@ function M.tokens(p: Palette): ({ [string]: any }?, { Fix })
 	local a = M.alpha
 	if OWN[p.id] then
 		local card = p.card or p.background
-		local menu = M.mix(card, p.raised, pick(0.34, 0.02))
 		local own: { [string]: any } = {}
-		terminal(own, p, dark, { p.background, p.shell or p.background, card, menu }, card, p.text, p.accent, ensure)
+		terminal(own, p, card, ensure)
 		return own, fixes
 	end
 
@@ -344,7 +347,7 @@ function M.tokens(p: Palette): ({ [string]: any }?, { Fix })
 			out[`zeron.visual.series.{name}`] = ensure(`zeron.visual.series.{name}`, color, { bg }, 3)
 		end
 	end
-	terminal(out, p, dark, surfaces, card, text, fill.accent, ensure)
+	terminal(out, p, card, ensure)
 	return out, fixes
 end
 

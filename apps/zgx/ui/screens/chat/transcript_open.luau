@@ -5,7 +5,7 @@ local files = require("@app/screens/files/api")
 local route = require("@app/screens/shell/route")
 local boundary = require("@app/screens/shell/boundary")
 
-return function(which: () -> string?, session: () -> any, before_file: (() -> ())?): (string, boolean?) -> ()
+return function(which: () -> string?, session: () -> any, before_file: (() -> ())?, lane_file: boolean?): (string, boolean?) -> ()
 	return function(target: string, ctrl: boolean?)
 		local chat = string.match(target, "^zeron%-chat:([%w%-_]+)$")
 		if chat then
@@ -15,7 +15,7 @@ return function(which: () -> string?, session: () -> any, before_file: (() -> ()
 		local s = session()
 		local r = FileLinks.resolve(target, if s then s.cwd else nil)
 		local id = which()
-		if not r or not id then
+		if not r or not id or (lane_file and not s) then
 			return
 		end
 		if ctrl then
@@ -31,7 +31,8 @@ return function(which: () -> string?, session: () -> any, before_file: (() -> ()
 		end
 		local panel: any = boundary.load("@app/screens/panel")
 		if panel and panel.open_file then
-			(panel.open_file :: any)(id, r.path, route.project:peek(), { line = r.line, column = r.column, end_line = r.end_line })
+			local file_session = if lane_file and s then { id = s.id or id, device = s.device, cwd = s.cwd } else nil
+			(panel.open_file :: any)(id, r.path, route.project:peek(), { line = r.line, column = r.column, end_line = r.end_line }, file_session)
 		end
 	end
 end

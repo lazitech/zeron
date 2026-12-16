@@ -6,8 +6,12 @@ The reference is `personal-gpui-ui-final`, compared with upstream `b0e62255`.
 - Transcript Markdown explicitly opens web links in the browser panel and
   files in the session's file panel, including absolute and `file://` paths.
   Ctrl+click opens through the system. Inline code containing a recognized
-  URL or file path uses the same handlers. File opens retain the session's
-  device, and system file opens reject remote devices. Previews retain the
+  URL or file path uses the same handlers. Docked lane file tabs stay in the
+  parent panel while reading from the lane's own chat, device and checkout;
+  their tab matching and workspace caches retain that source context.
+  Absolute preview and copied paths remain absolute, while relative paths
+  resolve against the source checkout. System file opens reject remote devices.
+  Previews retain the
   open-links preference. Transcript context menus omit the default-location
   choice and keep Open inside Zeron.
 - The shell already owns routed page history and handles side buttons at
@@ -17,6 +21,10 @@ The reference is `personal-gpui-ui-final`, compared with upstream `b0e62255`.
   both schemes and their actual rendered tokens; a UI test selects the
   family in Themes and both Appearance quick picks. The palette mapper now
   uses the catalog's terminal background instead of substituting the card.
+  Terminal text, cursor and ANSI contrast use that background, even when its
+  light/dark scheme differs from the surrounding UI. Cursor text and selected
+  text contrast against their cursor and selection fills. The catalog's
+  adjustment report follows the same rules.
 - Linux window icon lookup has a bundled nearest-neighbour 64px copy of
   `dist/zeron.png` in a temporary icon-theme directory. The app uses desktop
   identity `zeron`, matching `dist/zeron.desktop` and Linux packaging's icon.
@@ -49,23 +57,42 @@ side-button behaviour on those platforms needs desktop verification.
 `tests/transcript_links.rs` covers click and Ctrl+click with both preference
 values for web, file, `file://`, and inline-code links.
 `tests/lane_transcript_links.rs` checks side-chat file clicks and retains the
-lane's own device and working directory for system opens. `tests/mouse_history.rs`
+lane's own device and working directory for reads and system opens, including
+when the parent already has a file with the same relative name open.
+`tests/mouse_history.rs`
 covers sidebar, routed pages, file rows, panel tabs, settings and browser
 isolation. Host unit tests cover the icon pixels, theme catalog/rendering,
 absolute system file paths and update availability. Luau tests cover context
 menus, preview preferences, theme selectors, source-build wording and the
-Wayland shortcut title/search.
+Wayland shortcut title/search, plus absolute and relative image previews and
+Copy Path. Palette tests cover opposite UI and terminal colour schemes.
 
 Run all five launcher gates from the worktree root: `zgx-gate.sh root`,
 `root-serial`, `zgx`, `zgx-serial` and `luau`.
 
-Validation on 2026-12-16: all five gate commands exited successfully. The root
-gates skipped tests because this card changes no root-workspace files;
-`zgx-serial` has no configured tests. The zgx gate passed 1,008 tests (32
-ignored, four baseline tests filtered), and the additional lane-link integration
-test passed separately. The final Luau gate ran 1,619 tests: 1,613 passed, with
-only the six failures in the launcher's known-baseline list. Its initial extra
-hover-test failure was corrected by hovering the newly clickable inline file
-link in the same reply; the focused hover test and final full gate passed.
-`git diff --check` was clean. Native browser interaction and compositor icon
-appearance were not visually checked.
+Review-fix validation on 2026-12-16: all five launcher gate commands exited
+successfully. The zgx gate passed 1,010 tests (32 ignored, four baseline tests
+filtered). The Luau gate ran 1,621 tests: 1,615 passed, with only the six
+failures in the launcher's known-baseline list. Focused image, lane-target and
+opposite-scheme terminal contrast regressions passed. The earlier transcript
+link test changes remain intact.
+
+The root gates inspect committed HEAD rather than the working tree, so they
+skipped the uncommitted catalog change; `zgx-serial` has no configured tests.
+The root packages were therefore tested directly: doc (260), proto (160), RPC
+(39) and theme (35) tests all passed. The expanded engine suite passed 1,515
+with ten ignored and one filtered, but had three failures:
+
+- `commands::tests::it_runs_where_it_is_asked_and_says_where_it_ended`
+- `device_stats::tests::collecting_on_this_machine_never_fails_and_is_fast`
+- `spaces::tests::only_changed_git_inputs_run_git`
+
+All three reproduced serially with the catalog replaced temporarily by its
+committed HEAD contents; the modified catalog was restored with matching
+hashes. The device statistics assertion is affected by sandbox bind mounts;
+the precise shell-output and Git-probe triggers remain unconfirmed. No engine
+implementation or tests were changed to accommodate them.
+
+`git diff --check` was clean. Branch and HEAD were unchanged, and nothing was
+staged or committed. Native browser interaction and compositor icon appearance
+were not visually checked.

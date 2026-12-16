@@ -20,6 +20,7 @@ export type Tab = {
 	icon: string?,
 	data: any?,
 	chat: string?,
+	file_session: { id: string, device: string?, cwd: string? }?,
 }
 export type Session = { tabs: { Tab }, active: string?, visited: { string } }
 
@@ -127,6 +128,9 @@ function M.open(key: string, kind: Kind, extra: { [string]: any }?): string
 	next_id:set(n + 1)
 	local id = `tab{n}`
 	local tab: Tab = { id = id, kind = kind, path = if extra then extra.path else nil }
+	if kind == "files" and extra then
+		tab.file_session = extra.file_session
+	end
 	if kind == "plugin" and extra then
 		tab.plugin, tab.plugin_kind = extra.plugin, extra.plugin_kind
 		tab.title, tab.icon, tab.data = extra.title, extra.icon, extra.data

@@ -508,6 +508,13 @@ end
 local pictures = ui.state("files_pictures", {} :: { [string]: string | false })
 local PICTURES = 32
 local reading: { [string]: boolean } = {}
+local function absolute(w: Workspace, path: string): string?
+	if string.sub(path, 1, 1) == "/" or string.match(path, "^%a:[/\\]") or string.sub(path, 1, 2) == "\\\\" then
+		return path
+	end
+	return if w.target.root then `{(string.gsub(w.target.root, "/+$", ""))}/{path}` else nil
+end
+
 local function count_of(t: { [string]: any }): number
 	local n = 0
 	for _ in t do
@@ -524,7 +531,7 @@ function M.picture(w: Workspace, document: string, src: string): string?
 	w.revision:get()
 	local id = w.model.by_path[path]
 	if w.here:get() and w.target.root and id and not w.model.nodes[id].dir then
-		return `{w.target.root}/{path}`
+		return absolute(w, path)
 	end
 	local key = `{w.key}\0{path}`
 	local have = pictures:get()[key]
@@ -573,10 +580,6 @@ end
 
 local function bump(w: Workspace)
 	w.revision:set(w.revision:peek() + 1)
-end
-
-local function absolute(w: Workspace, path: string): string?
-	return if w.target.root then `{w.target.root}/{path}` else nil
 end
 
 function M.load(w: Workspace, dir: string)
@@ -678,7 +681,7 @@ local function doc_from(w: Workspace, path: string, f: api.File): Doc
 		d.state = "loading"
 		d.pdf_loading = true
 	elseif IMAGE[ext(path)] then
-		if f.here and w.target.root then
+		if f.here and absolute(w, path) then
 			d.image = absolute(w, path)
 		else
 			d.state = "loading"
