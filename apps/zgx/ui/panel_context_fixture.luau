@@ -8,6 +8,15 @@ local state = require("@app/screens/panel/state")
 ui.command { id = "context.file", title = "Open context file", run = function()
 	Panel.open_file("a1", "notes.md")
 end }
+ui.command { id = "context.attachment_links", title = "Transcript file attachment links", run = function()
+	ui.shared("fixture.chats", {} :: any):set_key("a1", {
+		session = { id = "a1", state = "ready", cwd = "/work/atlas", device = "mac" },
+		messages = { {
+			id = "attachment-links", role = "assistant",
+			text = "[Absolute report](/tmp/report.md) and [Relative report](docs/relative.md)",
+		} },
+	})
+end }
 ui.command { id = "context.side", title = "Open source side chat", run = function()
 	lanes.open("a1", { kind = "side_chat", id = "s1", title = "Look into the flake" })
 end }

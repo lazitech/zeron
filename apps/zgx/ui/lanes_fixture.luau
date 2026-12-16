@@ -276,6 +276,28 @@ stub_lanes.watch = function(slot: string, id: string?, frozen: boolean?, _chat: 
 		end
 	end
 end
+ui.command { id = "side_file_links", title = "Side chat file links", run = function()
+	local lane = table.clone(lanes.view("tab1").session:peek() :: any)
+	lane.device = "box"
+	lane.cwd = "/remote/side-checkout"
+	lanes.view("tab1").session:set(lane)
+	local files = require("@app/screens/files/api") :: any
+	files.read = function(target: any, path: string): any
+		note(`lane_read:{target.chat}:{target.device}:{target.root}:{path}`)
+		return settled(true, { path = path, checkout = "side-checkout", text = "side file", hash = "side-hash", size = 9, encoding = "utf8", here = false })
+	end
+	files.open_external = function(target: any, path: string): any
+		note(`lane_external:{target.chat}:{target.device}:{target.root}:{path}`)
+		return settled(true, nil)
+	end
+	lanes.view("tab1").messages:set({ {
+		id = "side-links", role = "assistant",
+		text = "[relative](src/lane.rs) [outside](file:///tmp/lane-report.md) `src/inline.rs`",
+	} })
+end }
+ui.command { id = "parent_file_link", title = "Open parent file", run = function()
+	Panel.open_file("chat-1", "src/inline.rs", { id = "p1", path = "/proj", device = "d" })
+end }
 local function side_says(fields: { [string]: any })
 	local session = lanes.view("tab1").session
 	local now = table.clone(session:peek() or {})

@@ -11,8 +11,9 @@ return function(session: () -> any?): (target: string) -> { file: boolean?, skil
 		if skill then
 			return { skill = skill }
 		end
-		if FileLinks.chip(target, if s then s.cwd else nil) then
-			return { file = true }
+		local file = FileLinks.resolve(target, if s then s.cwd else nil)
+		if file then
+			return { file = not file.outside }
 		end
 		return nil
 	end

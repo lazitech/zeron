@@ -372,7 +372,9 @@ impl Updates {
         order.sort_by_key(|(id, d)| (Some(id.as_str()) != here.as_deref(), d.name.clone()));
         let mut rows = Vec::new();
         for (id, d) in &order {
-            if Some(id.as_str()) != here.as_deref() {
+            // Until the local device id is known, none can safely be called
+            // remote: otherwise a source build can briefly offer its own update.
+            if here.as_deref().is_some_and(|local| id.as_str() != local) {
                 rows.extend(zeron_row(id, d));
             }
         }
@@ -632,6 +634,30 @@ mod tests {
         assert_eq!(action_of(&status("failed", false)), Some("check"));
         assert!(active(&status("verifying", true)));
         assert!(!active(&status("available", true)));
+    }
+
+    #[test]
+    fn local_zeron_uses_about_while_remote_and_agent_updates_remain_visible() {
+        let updates = Updates::default();
+        let device = |name: &str| Device {
+            name: name.into(),
+            platform: "linux".into(),
+            online: true,
+            connected: true,
+            zeron: Some(Zeron { current: "1".into(), latest: Some("2".into()), available: true, ..Default::default() }),
+            statuses: vec![status("available", true)],
+            ..Default::default()
+        };
+        updates.devices.borrow_mut().insert("here".into(), device("here"));
+        updates.devices.borrow_mut().insert("remote".into(), device("remote"));
+        let initial: serde_json::Value = serde_json::from_str(&updates.value().to_json()).unwrap();
+        assert!(!initial["rows"].as_array().unwrap().iter().any(|r| r["kind"] == "zeron"));
+        *updates.here.borrow_mut() = Some("here".into());
+        let value: serde_json::Value = serde_json::from_str(&updates.value().to_json()).unwrap();
+        let rows = value["rows"].as_array().unwrap();
+        assert!(!rows.iter().any(|r| r["id"] == "here:zeron"));
+        assert!(rows.iter().any(|r| r["id"] == "remote:zeron"));
+        assert!(rows.iter().any(|r| r["device"] == "here" && r["kind"] == "agent"));
     }
 
     #[test]

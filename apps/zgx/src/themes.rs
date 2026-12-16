@@ -155,6 +155,32 @@ mod tests {
     }
 
     #[test]
+    fn lunar_graphite_is_listed_for_both_schemes_with_its_authored_palette() {
+        let dir = data("lunar-choice");
+        let choice = catalog::choose(&dir, &json!({ "dark": "lunar-graphite-dark", "light": "lunar-graphite-light" })).unwrap();
+        assert_eq!(chosen(&dir), choice);
+        let described = describe(&CustomThemeLibrary::default(), &[], &choice, None);
+        assert_eq!(described["chosen"]["dark"], "lunar-graphite-dark");
+        assert_eq!(described["chosen"]["light"], "lunar-graphite-light");
+        let entry = described["entries"].as_array().unwrap().iter().find(|e| e["id"] == "lunar-graphite").unwrap();
+        assert_eq!(entry["source"], "builtin");
+        for (kind, background, text, accent) in [
+            ("dark", "#232527", "#f2f2ee", "#a4c9be"),
+            ("light", "#eff0ed", "#111813", "#326f60"),
+        ] {
+            let id = format!("lunar-graphite-{kind}");
+            assert!(entry["variants"].as_array().unwrap().iter().any(|v| v.as_str() == Some(id.as_str())));
+            let p = described["list"].as_array().unwrap().iter().find(|p| p["id"] == id).unwrap();
+            assert_eq!(p["kind"], kind);
+            assert_eq!(p["background"], background);
+            assert_eq!(p["text"], text);
+            assert_eq!(p["accent"], accent);
+            assert_eq!(p["syntax"].as_array().unwrap().len(), 12);
+            assert_eq!(p["ansi"].as_array().unwrap().len(), 16);
+        }
+    }
+
+    #[test]
     fn an_extension_folder_imports_too() {
         let dir = data("folder");
         let ext = dir.join("harbor-ext");
@@ -275,6 +301,52 @@ mod tests {
     }
 
     #[test]
+    fn lunar_graphite_wears_its_surfaces_and_terminal_background() {
+        let rig = Rig::new();
+        let theme = find_builtin("lunar-graphite").unwrap();
+        let slots = slots_of(&theme);
+        for kind in ["light", "dark"] {
+            let report = rig.wear(&slots, kind);
+            for (role, field) in [
+                ("zeron.window", "background"),
+                ("text.primary", "text"),
+                ("accent", "accent"),
+                ("terminal.background", "terminal"),
+            ] {
+                assert!(same(report["resolved"][role].as_str().unwrap(), slots[kind][field].as_str().unwrap()), "{kind} {role}: {report}");
+            }
+        }
+    }
+
+    #[test]
+    fn terminal_inks_follow_the_terminal_instead_of_the_ui_scheme() {
+        let rig = Rig::new();
+        let theme = find_builtin("lunar-graphite").unwrap();
+        for (kind, background, terminal_dark) in [("dark", "#fafafa", false), ("light", "#101010", true)] {
+            let mut p = palette(theme.variant(kind == "dark").unwrap(), "lunar-graphite");
+            p["terminal"] = json!(background);
+            p["accent"] = p["text"].clone();
+            p["ansi"] = json!(vec![p["text"].as_str().unwrap(); 16]);
+            let report = rig.wear(&json!({ kind: p }), kind);
+            let colors = &report["resolved"];
+            let background = color(&colors["terminal.background"]);
+            assert!(color(&colors["terminal.foreground"]).contrast(background) >= 4.49, "{kind}: {report}");
+            assert!(color(&colors["terminal.cursor"]).contrast(background) >= 2.99, "{kind}: {report}");
+            assert!(color(&colors["terminal.cursor_text"]).contrast(color(&colors["terminal.cursor"])) >= 4.49, "{kind}: {report}");
+            assert!(color(&colors["terminal.selection_foreground"]).contrast(color(&colors["terminal.selection_background"])) >= 4.49, "{kind}: {report}");
+            assert!(color(&colors["text.primary"]).contrast(color(&colors["zeron.window"])) >= 4.49, "{kind}: {report}");
+            for n in 0..16 {
+                let dim = if terminal_dark { n == 0 || n == 8 } else { n == 7 || n == 15 };
+                assert!(color(&colors[format!("terminal.ansi.{n}")]).contrast(background) >= if dim { 2.99 } else { 4.49 }, "{kind} ANSI {n}: {report}");
+            }
+            let palette = Palette::from_json(&p, kind).unwrap();
+            let expected: std::collections::BTreeSet<_> = legibility(&palette, kind).iter().map(|f| format!("{} {} → {}", f.role, f.from, f.to)).collect();
+            let actual: std::collections::BTreeSet<_> = report["fixes"].as_array().unwrap().iter().map(|f| format!("{} {} → {}", f["role"].as_str().unwrap(), f["from"].as_str().unwrap(), f["to"].as_str().unwrap())).collect();
+            assert_eq!(actual, expected, "{kind}: catalog and renderer agree");
+        }
+    }
+
+    #[test]
     fn every_theme_sets_every_role_and_reads() {
         let rig = Rig::new();
         let mut worn = 0;
@@ -337,12 +409,15 @@ mod tests {
                 check("zeron.primary.text", color(&resolved["zeron.primary.bg"]), 4.5);
                 check("accent.text", accent, 3.0);
                 check("zeron.destructive.text", color(&resolved["zeron.destructive.bg"]), 3.0);
-                for under in [window, menu] {
-                    check("terminal.foreground", under, 4.5);
-                    for n in 0..16 {
-                        let dim = if kind == "dark" { n == 0 || n == 8 } else { n == 7 || n == 15 };
-                        check(&format!("terminal.ansi.{n}"), under, if dim { 3.0 } else { 4.5 });
-                    }
+                let terminal = color(&resolved["terminal.background"]);
+                let terminal_dark = Color::WHITE.contrast(terminal) >= Color::BLACK.contrast(terminal);
+                check("terminal.foreground", terminal, 4.5);
+                check("terminal.cursor", terminal, 3.0);
+                check("terminal.cursor_text", color(&resolved["terminal.cursor"]), 4.5);
+                check("terminal.selection_foreground", color(&resolved["terminal.selection_background"]), 4.5);
+                for n in 0..16 {
+                    let dim = if terminal_dark { n == 0 || n == 8 } else { n == 7 || n == 15 };
+                    check(&format!("terminal.ansi.{n}"), terminal, if dim { 3.0 } else { 4.5 });
                 }
                 let said: std::collections::BTreeSet<String> = legibility(&Palette::of(v), kind).iter().map(|f| format!("{} {} → {}", f.role, f.from, f.to)).collect();
                 let moved: std::collections::BTreeSet<String> = report["fixes"].as_array().into_iter().flatten().map(|f| format!("{} {} → {}", f["role"].as_str().unwrap_or(""), f["from"].as_str().unwrap_or(""), f["to"].as_str().unwrap_or(""))).collect();
@@ -401,15 +476,15 @@ mod tests {
             let report = rig.wear(&json!({}), kind);
             assert_eq!(report["current"], format!("theme-{kind}"));
             let v = zeron.variant(kind == "dark").unwrap();
-            let window = v.colors.background;
+            let background = v.terminal.background;
             let (foreground, ansi) = terminal_colors(&rig);
             let foreground = foreground.unwrap_or_else(|| panic!("{kind}: no terminal text colour"));
             assert!(same(&foreground, &v.colors.text.to_string()), "{kind}: the terminal's text is the theme's: {foreground}");
             for (n, c) in ansi.iter().enumerate() {
                 let c = c.as_ref().unwrap_or_else(|| panic!("{kind}: terminal.ansi.{n} unset"));
                 let dim = if kind == "dark" { n == 0 || n == 8 } else { n == 7 || n == 15 };
-                let reads = color(&json!(c)).contrast(window);
-                assert!(reads >= if dim { 2.99 } else { 4.49 }, "{kind}: terminal.ansi.{n} {c} reads {reads:.2}:1 on {window}");
+                let reads = color(&json!(c)).contrast(background);
+                assert!(reads >= if dim { 2.99 } else { 4.49 }, "{kind}: terminal.ansi.{n} {c} reads {reads:.2}:1 on {background}");
             }
             seen.push(foreground);
         }

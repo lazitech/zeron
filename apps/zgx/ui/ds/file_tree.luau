@@ -490,6 +490,7 @@ export type Props = {
 	offset: State<number>?,
 	on_open: ((path: string) -> ())?,
 	on_open_new: ((path: string) -> ())?,
+	on_aux_navigation: ((e: any) -> ())?,
 	on_add_to_chat: ((paths: { string }, root: string?) -> ())?,
 	on_rename: ((from: string, to: string) -> string?)?,
 	on_move: ((paths: { string }, into: string) -> string?)?,
@@ -521,6 +522,7 @@ local BOX_KEYS = {
 	offset = true,
 	on_open = true,
 	on_open_new = true,
+	on_aux_navigation = true,
 	on_add_to_chat = true,
 	on_rename = true,
 	on_move = true,
@@ -2161,6 +2163,8 @@ local function component(props: Props): Node
 			on_aux_click = function(e)
 				if e.button == "middle" and renaming:peek() ~= id then
 					open_new(id)
+				elseif props.on_aux_navigation and (e.button == 4 or e.button == 5) then
+					props.on_aux_navigation(e)
 				end
 			end,
 			on_click = function(e)

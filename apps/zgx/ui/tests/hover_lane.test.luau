@@ -114,15 +114,16 @@ test("hover lane: under a reply written into its runway, hovered and scrolled as
 	done[#done] = { id = "rr", role = "assistant", text = TEXT, model = "Opus", at = "Nov 2, 3:36 AM", copy = TEXT, blocks = { { id = "t0", kind = "text", text = TEXT } } }
 	app:set_state("chat.messages", done)
 	app:set_state("chat.draft", { id = "", text = "" })
+	-- Inline filenames are links; hover their hit target within the same reply.
 	for k = 1, 8 do
 		app:scroll("#transcript", if k % 2 == 0 then -200 else 220)
 		app:frames(2)
-		app:hover('~"Yes. I called"')
+		app:hover('#transcript >> role:link "workbench.png"')
 		app:frames(2)
 	end
 	wait(app, 150)
 	settle(app)
-	app:hover('~"Yes. I called"')
+	app:hover('#transcript >> role:link "workbench.png"')
 	wait(app, 150)
 	settle(app)
 	local gap = lane_gap(app, "Nov 2, 3:36 AM")

@@ -24,6 +24,8 @@ mod engine_update;
 mod editor_menu;
 mod errors;
 mod favicons;
+#[cfg(target_os = "linux")]
+mod personal_icon;
 mod files;
 mod file_media;
 mod pdf;
@@ -180,6 +182,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if argv.get(1).map(String::as_str) == Some("terminal-bridge") {
         std::process::exit(terminal::bridge(&argv[2..]));
     }
+    #[cfg(target_os = "linux")]
+    let _personal_icon = personal_icon::prepare();
     relaunch::remember();
     if std::env::var_os("ZGX_CHECK").is_none() {
         unsafe { std::env::set_var("ZGX_CHECK", "0") };
@@ -286,6 +290,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let mut application = Application::new();
+    #[cfg(target_os = "linux")]
+    {
+        application = application.desktop_id("zeron");
+    }
     for font in fonts() {
         application = application.font(font?);
     }

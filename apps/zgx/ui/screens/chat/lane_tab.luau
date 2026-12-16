@@ -16,7 +16,7 @@ local Dock = require("@app/screens/chat/dock")
 local CloudTray = require("@app/screens/chat/cloud_tray")
 local LinkNotice = require("@app/screens/chat/link_notice")
 local ReplyImages = require("@app/screens/chat/reply_images")
-local FileLinks = require("@app/screens/chat/file_links")
+local TranscriptOpen = require("@app/screens/chat/transcript_open")
 local LinkChips = require("@app/screens/chat/link_chips")
 local LinkMenu = require("@app/screens/chat/link_menu")
 local boundary = require("@app/screens/shell/boundary")
@@ -1013,23 +1013,11 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		local s = route.session:peek()
 		return if s then s.id else nil
 	end
-	local function open_link(target: string)
-		local other = string.match(target, "^zeron%-chat:([%w%-_]+)$")
-		if other then
-			route.open_session(other)
-			return
-		end
-		local s = view.session:peek()
-		local r = FileLinks.resolve(target, if s then s.cwd else nil)
-		local panel: any = boundary.load("@app/screens/panel")
-		local home = home_session()
-		if split and r and not r.outside then
+	local open_link = TranscriptOpen(home_session, lane_session, if split
+		then function()
 			route.open_session(chat)
 		end
-		if r and not r.outside and panel and panel.open_file and home then
-			(panel.open_file :: any)(home, r.path, route.project:peek(), { line = r.line, column = r.column, end_line = r.end_line })
-		end
-	end
+		else nil, true)
 	local draft = ui.state(`chat_lane_draft_{chat}`, "")
 	local quotes = ui.state(`chat_lane_quotes_{chat}`, {} :: { [string]: string })
 	local function quote(q: any)

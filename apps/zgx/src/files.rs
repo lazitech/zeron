@@ -888,10 +888,22 @@ impl Files {
         if !self.is_local(target).await {
             return Err("That file is on another device".into());
         }
-        let root = opt_text(target.field("root")).ok_or("This session's folder isn't known")?;
-        let path = inside(Path::new(&root), &text(arg.field("path")))?;
-        let opened = if reveal { reveal_in_finder(&path) } else { open::that_detached(&path) };
-        opened.map_err(|error| error.to_string())?;
+        let root = opt_text(target.field("root"));
+        let path = text(arg.field("path"));
+        let (send, receive) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            let result = (|| {
+                let path = if Path::new(&path).is_absolute() {
+                    crate::links::transcript_files::absolute(&path)?
+                } else {
+                    inside(Path::new(root.as_deref().ok_or("This session's folder isn't known")?), &path)?
+                };
+                let opened = if reveal { reveal_in_finder(&path) } else { open::that_detached(&path) };
+                opened.map_err(|error| error.to_string())
+            })();
+            let _ = send.send(result);
+        });
+        receive.await.map_err(|error| error.to_string())??;
         Ok(Value::Nil)
     }
 

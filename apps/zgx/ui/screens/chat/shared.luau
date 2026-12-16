@@ -14,6 +14,7 @@ local Draft = require("@ds/draft_text")
 local ComposerAtoms = require("@ds/composer_atoms")
 local AttachmentMentions = require("@ds/attachment_mentions")
 local Carried = require("@app/screens/chat/carried")
+local AttachmentPath = require("@app/screens/chat/attachment_paths")
 local M = {}
 
 M.text = ui.shared("chat.composer.text", "")
@@ -528,7 +529,7 @@ function M.add_to_chat(paths: { string }, root: string?, key: string?): { any }
 	local attached: { any } = {}
 	local seen: { [string]: boolean } = {}
 	for _, rel in paths do
-		local at = if root and root ~= "" then `{root}/{rel}` else rel
+		local at = AttachmentPath(rel, root)
 		if not seen[at] then
 			seen[at] = true
 			local existing = have[at]

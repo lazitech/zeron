@@ -34,6 +34,7 @@ export type Props = {
 	open_elsewhere: ((path: string) -> boolean)?,
 	on_add_to_chat: ((paths: { string }, root: string?) -> ())?,
 	escape_hint: string?,
+	workspace_scope: string?,
 	[any]: any,
 }
 
@@ -56,7 +57,7 @@ local tree_shown = ui.persist("files_tree", true)
 
 type Where = { key: string, target: api.Target, name: string }
 
-local function where_of(project: any, session: any): Where?
+local function where_of(project: any, session: any, scope: string?): Where?
 	local target = paths.target_of(project, session)
 	if not target then
 		return nil
@@ -66,7 +67,7 @@ local function where_of(project: any, session: any): Where?
 	local name: string = (if type(pv) == "table" then pv.name :: string? else nil)
 		or (if root then string.match(root, "[^/]+$") else nil)
 		or ui.t("files.name_fallback"):get()
-	local key = `{target.device or "here"}:{root or target.chat or target.space}`
+	local key = `{target.device or "here"}:{root or target.chat or target.space}{if scope then `:chat:{scope}` else ""}`
 	return { key = key, target = target, name = name }
 end
 
@@ -268,6 +269,9 @@ local function folder(w: Workspace, v: View, props: Props, here: () -> Where?): 
 		rounded = radius,
 		theme = if radius then { zeron = { icon_button = { radius = control.nest(radius, 1, 6) } } } else nil,
 		tree = {
+			on_aux_navigation = function(e: any)
+				require("@app/screens/shell/route").aux_click(e)
+			end,
 			model = w.model,
 			active = v.active,
 			reveal = v.reveal,
@@ -496,14 +500,14 @@ local Folder = ui.component(function(props: Props): Node
 		project, session = route.project, route.session
 	end
 	local here = ui.computed(function(): Where?
-		return where_of(project, session)
+		return where_of(project, session, props.workspace_scope)
 	end)
 	local function now(): Where?
 		return here:get()
 	end
 	local box: { [any]: any } = {}
 	for k, v in props do
-		if k ~= "project" and k ~= "session" and k ~= "radius" and k ~= "children" and k ~= "view" and k ~= "on_open_in_new_tab" and k ~= "initial" and k ~= "open_elsewhere" and k ~= "on_add_to_chat" and k ~= "escape_hint" then
+		if k ~= "project" and k ~= "session" and k ~= "radius" and k ~= "children" and k ~= "view" and k ~= "on_open_in_new_tab" and k ~= "initial" and k ~= "open_elsewhere" and k ~= "on_add_to_chat" and k ~= "escape_hint" and k ~= "workspace_scope" then
 			box[k] = v
 		end
 	end

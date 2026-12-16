@@ -13,8 +13,10 @@ export type Props = {
 	attachments: { Attachment }?,
 	now: (() -> Now?)?,
 	id: string?,
-	open: ((target: string) -> ())?,
+	open: ((target: string, ctrl: boolean?) -> ())?,
+	transcript: boolean?,
 	link_menu: ((target: string) -> { Markdown.LinkEntry }?)?,
+	link_chip: ((target: string) -> { file: boolean?, skill: string? }?)?,
 	pictures: ReplyPicture.Pictures?,
 	find: any?,
 }
@@ -284,7 +286,7 @@ return ui.component(function(props: Props): Node
 					ref = body,
 					w_full = true,
 					shrink = 0,
-					Markdown { text = props.text, breaks = true, open = props.open, link_menu = props.link_menu, find = props.find, attached = attached_by_name(props.attachments) },
+					Markdown { transcript = props.transcript, text = props.text, breaks = true, open = props.open, link_menu = props.link_menu, link_chip = props.link_chip, find = props.find, attached = attached_by_name(props.attachments) },
 				},
 			},
 			ui.show(

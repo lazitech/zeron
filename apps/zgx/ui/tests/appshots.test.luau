@@ -142,3 +142,15 @@ test("Settings → Appshots records a new shortcut, and Escape keeps the old one
 	app:frames(10)
 	expect(app:state("appshots_shortcut")).to_be("shift+cmd+k")
 end)
+
+test("Wayland calls the Appshots shortcut preferred", function()
+	local app = settings { linux_wayland = true, enabled = true }
+	expect(app:has('#settings-page >> "Preferred shortcut"')).to_be(true)
+	app:type('#settings-nav >> #settings-search', "preferred shortcut")
+	app:frames(10)
+	expect(app:has('#settings-search-results >> role:option "Preferred shortcut"')).to_be(true)
+	app:fill('#settings-nav >> #settings-search', "")
+	app:set_state("appshots.state", { linux_wayland = false, enabled = true })
+	app:frames(10)
+	expect(app:has('#settings-page >> "Global shortcut"')).to_be(true)
+end)

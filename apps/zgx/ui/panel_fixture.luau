@@ -306,6 +306,26 @@ local Panel = require("@app/screens/panel")
 local Workspace = require("@app/screens/files/workspace")
 
 local session = ui.state("test_panel_session", { id = "chat-1", cwd = "/proj" } :: any)
+local file_api = require("@app/screens/files/api") :: any
+local read_file = file_api.read
+file_api.read = function(target: any, path: string): any
+	if path == "/tmp/photo.png" or path == "src/photo.png" then
+		return settle({ checkout = "c1", path = path, hash = "photo", size = 1, encoding = "binary", truncated = false, here = true })
+	end
+	return read_file(target, path)
+end
+local inspected_doc = ui.state("test_panel_file_doc", nil :: any)
+ui.command { id = "test.inspect_file", title = "Inspect open file", run = function()
+	local s = session:peek()
+	local w = Workspace.get(`{s.device or "here"}:{s.cwd}`, { chat = s.id, device = s.device, root = s.cwd }, "proj")
+	for _, view in w.views do
+		local doc = view.doc:peek()
+		if doc and (doc.path == "/tmp/photo.png" or doc.path == "src/photo.png") then
+			inspected_doc:set(doc)
+			return
+		end
+	end
+end }
 local generation = ui.state("test_panel_generation", 1)
 local panel_closed = ui.state("test_panel_closed", 0)
 local visible = ui.state("test_panel_visible", true)
@@ -405,10 +425,14 @@ for _, which in { "a", "b" } do
 	}
 end
 local built = generation:peek()
+local aux_at_root = ui.state("test_aux_at_root", 0)
 
 return ui.column {
 	w_full = true,
 	h_full = true,
+	on_aux_click = function(_e: any)
+		aux_at_root:set(aux_at_root:peek() + 1)
+	end,
 	on_focus = function()
 		Panel.focus_moved()
 	end,

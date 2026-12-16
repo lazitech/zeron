@@ -1568,6 +1568,7 @@
       },
       "shortcut": {
         "label": "全局快捷键",
+        "preferred_label": "首选快捷键",
         "terms": "快捷键 按键 hotkey keys",
         "ready": "其他应用处于前台时也可使用此快捷键。",
         "unavailable": "此快捷键不可用。请选择其他组合键。"
@@ -1945,6 +1946,8 @@
         "updated_running": "引擎正在运行新版本。",
         "updated_starting": "引擎正在以新版本重新启动。",
         "unmanaged": "从 Zeron App 更新",
+        "source_build": "源码构建版本",
+        "source_build_line": "请手动更新此版本。",
         "unmanaged_line": "此电脑的引擎随 Zeron App 安装，由该 App 更新：打开 Zeron 并选择“检查更新”。",
         "check_again": "再次检查",
         "couldnt_check": "无法检查更新",

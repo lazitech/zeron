@@ -406,6 +406,7 @@ struct Prefs {
 }
 
 struct Appshots {
+    window_info: zgx_desktop::WindowInfo,
     prefs: RefCell<Prefs>,
     state: Shared,
     captured: Shared,
@@ -433,6 +434,9 @@ impl Appshots {
         let said = |on: bool| Value::from(if on { "ready" } else { "required" });
         self.state.set(Value::record([
             ("platform", Value::from(if cfg!(target_os = "macos") { "macos" } else { "unsupported" })),
+            ("linux_wayland", Value::Bool(cfg!(target_os = "linux")
+                && self.window_info.ready.with_untracked(|ready| *ready)
+                && self.window_info.capabilities.with_untracked(|caps| !caps.global_position))),
             ("enabled", Value::Bool(p.enabled)),
             ("sound", Value::Bool(p.sound)),
             ("shortcut", Value::from(p.shortcut.as_str())),
@@ -505,6 +509,7 @@ impl Drop for Unregister {
 
 pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     let shots = Rc::new(Appshots {
+        window_info: cx.window_info.clone(),
         prefs: RefCell::new(Prefs {
             enabled: false,
             sound: true,
@@ -521,6 +526,19 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         tasks: cx.tasks.clone(),
     });
     shots.publish();
+    // Window capabilities become available after the native window opens.
+    // Keep the settings label and search index in step with that transition.
+    let ready = cx.window_info.ready.clone();
+    let capabilities = cx.window_info.capabilities.clone();
+    let follow = Rc::downgrade(&shots);
+    let effect = RefCell::new(Some(cx.ui.runtime.effect(move || {
+        ready.get();
+        capabilities.with(|_| ());
+        if let Some(shots) = follow.upgrade() {
+            shots.publish();
+        }
+    })));
+    cx.on_closed(move || { effect.borrow_mut().take(); });
     #[cfg(target_os = "macos")]
     {
         let me = Rc::downgrade(&shots);

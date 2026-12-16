@@ -1568,6 +1568,7 @@
       },
       "shortcut": {
         "label": "Global shortcut",
+        "preferred_label": "Preferred shortcut",
         "terms": "hotkey keys",
         "ready": "The shortcut works while another application has focus.",
         "unavailable": "This shortcut is unavailable. Choose a different key combination."
@@ -1945,6 +1946,8 @@
         "updated_running": "The engine is running the new version.",
         "updated_starting": "The engine is starting again on it.",
         "unmanaged": "Update from the Zeron app",
+        "source_build": "Source build",
+        "source_build_line": "Update this build manually.",
         "unmanaged_line": "This computer's engine came with the Zeron app, which updates it: open Zeron and choose Check for Updates.",
         "check_again": "Check again",
         "couldnt_check": "Couldn't check for updates",

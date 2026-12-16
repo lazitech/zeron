@@ -365,14 +365,21 @@ pub fn legibility(palette: &Palette, scheme: &str) -> Vec<Fix> {
         let min = if i == 0 || i == 8 { 3.0 } else { 4.5 };
         fix(&format!("zeron.syntax.{name}"), &hex(palette.syntax[i]), &code, min);
     }
+    let terminal = palette.terminal.map(hex).unwrap_or_else(|| surfaces[2].clone());
+    let terminal_dark = contrast("#ffffff", &terminal) >= contrast("#000000", &terminal);
+    let terminal_surfaces = [terminal.clone()];
+    let foreground = fix("terminal.foreground", &hex(palette.text), &terminal_surfaces, 4.5);
+    let cursor = fix("terminal.cursor", &hex(palette.accent), &terminal_surfaces, 3.0);
+    let selection = Ink::parse(&terminal).mix(Ink::parse(&cursor), if terminal_dark { 0.35 } else { 0.24 });
+    fix("terminal.selection_foreground", &foreground, &[selection], 4.5);
     if let Some(ansi) = ansi {
         for (name, i) in [("teal", 7), ("amber", 4), ("rose", 2), ("violet", 6), ("lime", 3), ("sky", 5)] {
             let c = ansi[if dark { i + 8 } else { i } - 1];
             fix(&format!("zeron.visual.series.{name}"), &hex(c), &window, 3.0);
         }
         for (n, c) in ansi.iter().enumerate() {
-            let dim = if dark { n == 0 || n == 8 } else { n == 7 || n == 15 };
-            fix(&format!("terminal.ansi.{n}"), &hex(*c), &surfaces, if dim { 3.0 } else { 4.5 });
+            let dim = if terminal_dark { n == 0 || n == 8 } else { n == 7 || n == 15 };
+            fix(&format!("terminal.ansi.{n}"), &hex(*c), &terminal_surfaces, if dim { 3.0 } else { 4.5 });
         }
     }
     fixes
@@ -1199,6 +1206,28 @@ mod tests {
         assert!(contrast(&text.to, "#ffffff") >= 4.5);
         let saved = create(data().path(), "Faint", Some(&faint), None).unwrap();
         assert!(saved.adjusted.iter().any(|f| f["role"] == "text.primary" && f["scheme"] == "light"));
+    }
+
+    #[test]
+    fn terminal_adjustments_use_its_background_even_in_the_opposite_ui_scheme() {
+        let mut mixed = palette("github-dark");
+        mixed["terminal"] = json!("#fafafa");
+        mixed["text"] = json!("#eeeeee");
+        mixed["accent"] = json!("#eeeeee");
+        mixed["ansi"] = json!(vec!["#eeeeee"; 16]);
+        let p = Palette::from_json(&mixed, "dark").unwrap();
+        let fixes = legibility(&p, "dark");
+        assert!(!fixes.iter().any(|f| f.role == "text.primary"));
+        for (role, minimum) in [("terminal.foreground", 4.5), ("terminal.cursor", 3.0)] {
+            let fixed = fixes.iter().find(|f| f.role == role).expect("light terminal needs dark ink");
+            assert!(contrast(&fixed.to, "#fafafa") >= minimum);
+        }
+        for n in 0..16 {
+            let role = format!("terminal.ansi.{n}");
+            let fixed = fixes.iter().find(|f| f.role == role).expect("every light ANSI ink must change");
+            let minimum = if n == 7 || n == 15 { 3.0 } else { 4.5 };
+            assert!(contrast(&fixed.to, "#fafafa") >= minimum, "{role}: {fixed:?}");
+        }
     }
 
     #[test]

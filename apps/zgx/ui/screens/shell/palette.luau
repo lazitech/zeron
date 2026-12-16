@@ -241,10 +241,12 @@ local function command_items(): { Item }
 	return out
 end
 
-local function opened_files(session: any, project: any): { string }
+type OpenedFile = { path: string, tab: string, file_session: any? }
+
+local function opened_files(session: any, project: any): { OpenedFile }
 	local state: any = boundary.load("@app/screens/panel/state")
 	local files: any = boundary.load("@app/screens/files")
-	local out: { string } = {}
+	local out: { OpenedFile } = {}
 	if not state or not files then
 		return out
 	end
@@ -267,8 +269,8 @@ local function opened_files(session: any, project: any): { string }
 		local t = by[id]
 		if t and t.kind == "files" then
 			local path = (files.tab_file and files.tab_file(t.id)) or t.path
-			if type(path) == "string" and not table.find(out, path) then
-				table.insert(out, path)
+			if type(path) == "string" then
+				table.insert(out, { path = path, tab = t.id, file_session = t.file_session })
 			end
 		end
 	end
@@ -283,9 +285,9 @@ local function search_files(query: string): any
 	end
 	local opener: any = boundary.load("@app/screens/panel")
 	local recent = query == ""
-	local function open_at(path: string, at: { line: number, column: number }?)
+	local function open_at(path: string, at: { line: number, column: number }?, file_session: any?)
 		if opener and opener.open_file and session then
-			opener.open_file(session, path, project, at)
+			opener.open_file(session, path, project, at, file_session)
 		end
 	end
 	return {
@@ -301,28 +303,32 @@ local function search_files(query: string): any
 			end
 			files_api.search(target, query):after(function(found: any)
 				local listed: { [string]: boolean } = {}
-				local function add(path: string)
-					if listed[path] or #names >= 50 then
+				local function add(path: string, file_session: any?, tab: string?)
+					-- A lane and its parent can have the same relative path in
+					-- different checkouts. Keep each lane tab's own identity.
+					local id = if file_session and tab then `file:tab:{tab}` else `file:{path}`
+					if listed[id] or #names >= 50 then
 						return
 					end
-					listed[path] = true
+					listed[id] = true
 					table.insert(names, {
-						id = `file:{path}`,
+						id = id,
 						label = paths.base_name(path),
 						section = locale.s(if recent then "shell.palette.recent_files" else "shell.palette.files"),
 						scope = "files",
 						icon = "document",
-						hint = string.match(path, "^(.*)/[^/]*$"),
+						hint = if file_session and file_session.cwd and not string.match(path, "^[/\\]") and not string.match(path, "^%a:[/\\]")
+							then `{file_session.cwd}/{path}` else string.match(path, "^(.*)/[^/]*$"),
 						keywords = path,
 						verb = locale.s("shell.palette.open"),
 						run = function()
-							open_at(path)
+							open_at(path, nil, file_session)
 						end,
 					})
 				end
 				if recent then
-					for _, path in opened_files(session, project) do
-						add(path)
+					for _, file in opened_files(session, project) do
+						add(file.path, file.file_session, file.tab)
 					end
 				end
 				for _, f in (if type(found) == "table" then found else {}) do
