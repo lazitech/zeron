@@ -32,24 +32,45 @@ local function budget_scale(pdf: Pdf, width: number, viewport: number, gap: numb
 	return math.max(1, max_width - 1) / width
 end
 
+-- Request ids only need to be unique among this script's pages.
+local requests = 0
+
 local Page = ui.component(function(props: RowProps): Node
 	local src = ui.use_state("")
 	local error = ui.use_state("")
 	local generation = 0
-	ui.on_cleanup(function() generation += 1 end)
+	local outstanding: string? = nil
+	local function drop_outstanding()
+		if outstanding then
+			api.pdf_cancel(props.pdf.id, outstanding)
+			outstanding = nil
+		end
+	end
+	ui.on_cleanup(function()
+		generation += 1
+		drop_outstanding()
+	end)
 	ui.effect(function()
 		local width = props.width:get()
 		local scale = props.scale:get()
 		generation += 1
+		drop_outstanding()
 		local mine = generation
 		if width < 1 or scale <= 0 then return end
 		ui.after(150, function()
-			api.pdf_render(props.pdf.id, props.page - 1, math.floor(width), scale):after(function(result: any)
+			-- Scrolled away or resized during the pause: render nothing.
+			if generation ~= mine then return end
+			requests += 1
+			local request = tostring(requests)
+			outstanding = request
+			api.pdf_render(props.pdf.id, props.page - 1, math.floor(width), scale, request):after(function(result: any)
+				if outstanding == request then outstanding = nil end
 				if generation == mine then
 					error:set("")
 					src:set(result.src)
 				end
 			end, function(err: any)
+				if outstanding == request then outstanding = nil end
 				if generation == mine then error:set(message(err)) end
 			end)
 		end)

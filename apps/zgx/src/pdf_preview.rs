@@ -1,7 +1,7 @@
 //! Files-page PDF sessions and a bounded PNG cache. Every blocking operation
 //! (including dropping a renderer) runs outside the script/window thread.
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     future::Future,
     path::PathBuf,
     sync::{
@@ -26,12 +26,26 @@ static ACTIVE: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
 struct Permit;
 impl Permit {
     fn acquire() -> Self {
+        Self::acquire_while(|| true).expect("an unconditional permit")
+    }
+    /// Waits for a slot only while `wanted` holds, so a page scrolled away or a
+    /// closed preview stops waiting (and lets its document go) promptly.
+    fn acquire_while(wanted: impl Fn() -> bool) -> Option<Self> {
         let mut active = ACTIVE.0.lock().unwrap_or_else(|e| e.into_inner());
-        while *active >= 2 {
-            active = ACTIVE.1.wait(active).unwrap_or_else(|e| e.into_inner());
+        loop {
+            if !wanted() {
+                return None;
+            }
+            if *active < 2 {
+                *active += 1;
+                return Some(Self);
+            }
+            active = ACTIVE
+                .1
+                .wait_timeout(active, Duration::from_millis(50))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
         }
-        *active += 1;
-        Self
     }
 }
 impl Drop for Permit {
@@ -130,6 +144,8 @@ struct Store {
     // Keep each process lease until exit so closing one document cannot race
     // another document opening the same cache directory.
     dirs: HashMap<PathBuf, Arc<CacheDir>>,
+    // Render requests still wanted by their page, as `<document>#<request>`.
+    pending: HashSet<String>,
 }
 fn store() -> &'static Mutex<Store> {
     static STORE: OnceLock<Mutex<Store>> = OnceLock::new();
@@ -194,8 +210,12 @@ pub fn install(cx: &mut zgx_desktop::WindowContext, host: &ScriptHost) -> Arc<Ow
         effect.borrow_mut().take();
         closed.reset();
     });
-    host.async_action("files.pdf_render", |arg| async move {
+    host.async_action("files.pdf_render", |arg| {
+        // Mark the request wanted before this call returns to the script, so a
+        // cancel the page sends at any later moment is never lost to a race.
         let id = arg.field("id").map(crate::auth::text).unwrap_or_default();
+        let pending = Pending::mark(&id, arg.field("request").map(crate::auth::text));
+        async move {
         let number = |key| match arg.field(key) {
             Some(Value::Num(n)) => *n,
             _ => 0.0,
@@ -213,11 +233,12 @@ pub fn install(cx: &mut zgx_desktop::WindowContext, host: &ScriptHost) -> Arc<Ow
         {
             return Err("Invalid PDF page dimensions.".into());
         }
-        let file = off_thread(move || render(&id, page as usize, width, scale)).await??;
+        let file = off_thread(move || render(&id, page as usize, width, scale, pending)).await??;
         Ok(Value::record([(
             "src",
             Value::from(file.to_string_lossy().as_ref()),
         )]))
+        }
     });
     let reset = owner.clone();
     host.function("files.pdf_release_all", move |_| {
@@ -232,6 +253,11 @@ pub fn install(cx: &mut zgx_desktop::WindowContext, host: &ScriptHost) -> Arc<Ow
             );
         }
         Value::Nil
+    });
+    host.action("files.pdf_cancel", |arg| {
+        let id = arg.field("id").map(crate::auth::text).unwrap_or_default();
+        let request = arg.field("request").map(crate::auth::text).unwrap_or_default();
+        cancel(&id, &request);
     });
     let close = owner.clone();
     host.action("files.pdf_close", move |arg| {
@@ -285,7 +311,32 @@ fn dimensions(ratio: f64, width: f64, scale: f64) -> Result<(u32, u32), String> 
     Ok((w, h))
 }
 
-fn render(id: &str, page: usize, width: f64, scale: f64) -> Result<PathBuf, String> {
+const CANCELLED: &str = "The PDF page is no longer shown.";
+
+fn cancel(id: &str, request: &str) {
+    store().lock().unwrap_or_else(|e| e.into_inner()).pending.remove(&format!("{id}#{request}"));
+}
+
+/// A render request's "still wanted" mark, forgotten however the render ends.
+struct Pending(Option<String>);
+impl Pending {
+    fn mark(id: &str, request: Option<String>) -> Self {
+        let key = request.filter(|r| !r.is_empty()).map(|r| format!("{id}#{r}"));
+        if let Some(key) = &key {
+            store().lock().unwrap_or_else(|e| e.into_inner()).pending.insert(key.clone());
+        }
+        Self(key)
+    }
+}
+impl Drop for Pending {
+    fn drop(&mut self) {
+        if let Some(key) = self.0.take() {
+            store().lock().unwrap_or_else(|e| e.into_inner()).pending.remove(&key);
+        }
+    }
+}
+
+fn render(id: &str, page: usize, width: f64, scale: f64, pending: Pending) -> Result<PathBuf, String> {
     let document = {
         let state = store().lock().unwrap_or_else(|e| e.into_inner());
         state
@@ -293,6 +344,11 @@ fn render(id: &str, page: usize, width: f64, scale: f64) -> Result<PathBuf, Stri
             .get(id)
             .cloned()
             .ok_or("The PDF is no longer open. Open it again.")?
+    };
+    let wanted = || {
+        let state = store().lock().unwrap_or_else(|e| e.into_inner());
+        state.documents.get(id).is_some_and(|open| Arc::ptr_eq(open, &document))
+            && pending.0.as_ref().is_none_or(|key| state.pending.contains(key))
     };
     let pair = document
         .pages
@@ -311,7 +367,9 @@ fn render(id: &str, page: usize, width: f64, scale: f64) -> Result<PathBuf, Stri
         }
     }
     let rgba = {
-        let _permit = Permit::acquire();
+        let Some(_permit) = Permit::acquire_while(&wanted) else {
+            return Err(CANCELLED.into());
+        };
         document.worker.render(page, w, h)?
     };
     let file = document.dir.path.join(format!("{key}.png"));
@@ -378,6 +436,30 @@ fn close(id: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_page_no_longer_wanted_stops_waiting_for_a_render_slot() {
+        let held = [Permit::acquire(), Permit::acquire()];
+        let wanted = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let flag = wanted.clone();
+        let waiter = std::thread::spawn(move || Permit::acquire_while(|| flag.load(Ordering::SeqCst)).is_some());
+        std::thread::sleep(Duration::from_millis(120));
+        wanted.store(false, Ordering::SeqCst);
+        assert!(!waiter.join().unwrap(), "a cancelled request gives up its place");
+        drop(held);
+        assert!(Permit::acquire_while(|| true).is_some());
+    }
+    #[test]
+    fn a_cancelled_request_is_forgotten_and_never_leaks() {
+        {
+            let _pending = Pending::mark("doc", Some("7".into()));
+            assert!(store().lock().unwrap().pending.contains("doc#7"), "marked as the call is made");
+            cancel("doc", "7");
+            assert!(!store().lock().unwrap().pending.contains("doc#7"));
+            store().lock().unwrap().pending.insert("doc#7".into());
+        }
+        assert!(!store().lock().unwrap().pending.contains("doc#7"), "the mark goes when the render ends");
+        assert!(Pending::mark("doc", None).0.is_none() && Pending::mark("doc", Some(String::new())).0.is_none());
+    }
     #[test]
     fn page_dimensions_fit_limits_and_scale() {
         assert_eq!(dimensions(2.0, 300.0, 2.0).unwrap(), (600, 1200));

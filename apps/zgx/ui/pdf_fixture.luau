@@ -15,6 +15,8 @@ local generation = ui.state("pdf_test_generation", 0)
 local pdf_scale = ui.state("pdf_test_scale", 1)
 api.pdf_scale = pdf_scale
 local slow_first = false
+local hold_renders = false
+local cancels = ui.state("pdf_test_cancels", "")
 local race_opens = 0
 local switch_opens = 0
 local function settled(value: any, err: string?): any
@@ -55,8 +57,12 @@ api.pdf_open = function(target, path)
 	end
 	return settled({ id = path, pages = pages })
 end
-api.pdf_render = function(id, page, width, scale)
+api.pdf_render = function(id, page, width, scale, request)
 	last_render_id:set(id)
+	if hold_renders then
+		renders:set(renders:peek() .. `;{page}:{width}:{scale}`)
+		return { after = function() end }
+	end
 	calls:set(calls:peek() .. ",render:" .. tostring(page))
 	renders:set(renders:peek() .. `;{page}:{width}:{scale}`)
 	if id == "render-error.pdf" then return settled(nil, "The PDF renderer stopped unexpectedly.") end
@@ -69,6 +75,8 @@ api.pdf_render = function(id, page, width, scale)
 	return settled({ src = "assets/favicons/zgx.png" })
 end
 api.pdf_close = function(id) closed:set(closed:peek() .. ";" .. id) end
+api.pdf_cancel = function(id, request) cancels:set(cancels:peek() .. `;{id}#{request}`) end
+ui.command { id = "hold_renders", title = "hold_renders", run = function() hold_renders = true end }
 api.pdf_release = function(id) released:set(released:peek() .. ";" .. id) end
 api.image = function(_, path)
 	calls:set("image:" .. path)

@@ -7110,13 +7110,27 @@ fn base(path: &str) -> String {
         .to_owned()
 }
 
-fn asked<'a>(mut newest_first: impl Iterator<Item = &'a Json>) -> Option<&'a Json> {
-    let last = newest_first.find(|e| e["role"].as_str() == Some("assistant"))?;
-    last["parts"]
-        .as_array()?
-        .iter()
-        .rev()
-        .find(|p| p["kind"].as_str() == Some("input") && p["resolved"].as_bool() != Some(true) && !p["requestId"].as_str().is_some_and(zeron_proto::is_async_question))
+fn asked<'a>(newest_first: impl Iterator<Item = &'a Json>) -> Option<&'a Json> {
+    let pending = |e: &'a Json| {
+        e["parts"].as_array()?.iter().rev().find(|p| {
+            p["kind"].as_str() == Some("input")
+                && p["resolved"].as_bool() != Some(true)
+                && !p["requestId"].as_str().is_some_and(zeron_proto::is_async_question)
+        })
+    };
+    // The newest reply asks, unless a native command (a Codex `/goal`) appended
+    // its completed result after the still-streaming reply that is waiting for
+    // an answer: that live reply keeps asking until it finishes.
+    let mut newest = true;
+    for e in newest_first.filter(|e| e["role"].as_str() == Some("assistant")) {
+        if newest || e["status"].as_str() == Some("streaming") {
+            if let Some(part) = pending(e) {
+                return Some(part);
+            }
+        }
+        newest = false;
+    }
+    None
 }
 
 #[cfg(test)]
@@ -7130,6 +7144,20 @@ mod choice_input_tests {
         assert_eq!(blocks_of(&[&part], false).list().len(), 0);
         let native = json!({"role":"assistant", "parts":[{"kind":"input", "requestId":"native:q", "resolved":false, "questions":[]}]});
         assert!(asked([&native].into_iter()).is_some());
+    }
+
+    #[test]
+    fn a_goal_result_after_a_waiting_reply_keeps_its_question_asked() {
+        let waiting = json!({"role":"assistant", "status":"streaming", "parts":[
+            {"kind":"input", "requestId":"native:q", "resolved":false, "questions":[]}]});
+        let command = json!({"role":"user", "parts":[{"kind":"text", "text":"/goal pause"}]});
+        let result = json!({"role":"assistant", "status":"complete", "parts":[{"kind":"text", "text":"Goal paused"}]});
+        let newest_first = [&result, &command, &waiting];
+        assert_eq!(asked(newest_first.into_iter()).and_then(|p| p["requestId"].as_str()), Some("native:q"));
+        // A finished older reply's leftover input is not asked again.
+        let finished = json!({"role":"assistant", "status":"complete", "parts":[
+            {"kind":"input", "requestId":"native:old", "resolved":false, "questions":[]}]});
+        assert!(asked([&result, &command, &finished].into_iter()).is_none());
     }
 }
 

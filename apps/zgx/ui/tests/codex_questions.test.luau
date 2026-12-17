@@ -231,3 +231,21 @@ test("Codex choices: a failed ordinary send keeps the lane composer's unanswered
 		expect(app:error()).to_be_nil()
 	end
 end)
+
+test("Codex choices: digits typed into the message stay there while a follow-up question is open", function()
+	local app = open()
+	set_choice(app, question("async", "async:digits"), true, "codex")
+	expect(app:has('role:radiogroup "Which branch?"')).to_be(true)
+	app:click(MESSAGE)
+	app:frames(3)
+	-- The follow-up has its own answer editor: a digit in the message is text,
+	-- never an option shortcut.
+	app:key("2")
+	app:frames(5)
+	expect(app:tree('role:radiogroup "Which branch?"'):match('radio "Release"[^\n]*')).never.to_contain(" checked")
+	app:type(MESSAGE, "2026 release")
+	app:frames(5)
+	expect(app:text(MESSAGE)).to_contain("2026 release")
+	expect(#app:state("goal_send_calls")).to_be(0)
+	expect(app:error()).to_be_nil()
+end)

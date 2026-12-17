@@ -105,8 +105,13 @@ function M.pdf_release(view: string)
 	end
 end
 
-function M.pdf_render(id: string, page: number, width: number, scale: number): any
-	return ui.call("files.pdf_render", { id = id, page = page, width = width, scale = scale })
+function M.pdf_render(id: string, page: number, width: number, scale: number, request: string?): any
+	return ui.call("files.pdf_render", { id = id, page = page, width = width, scale = scale, request = request })
+end
+
+-- A page that leaves the view gives up its queued render.
+function M.pdf_cancel(id: string, request: string)
+	ui.invoke("files.pdf_cancel", { id = id, request = request })
 end
 
 function M.pdf_close(id: string)

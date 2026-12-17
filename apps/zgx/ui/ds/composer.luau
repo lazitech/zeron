@@ -1947,7 +1947,9 @@ return ui.component(function(props: Props): Node
 					local q = question()
 					if q then
 						local d = string.match(e.key, "^(%d)$")
-						if d and not has_text() and not e.cmd and not e.ctrl and not e.alt then
+						-- Follow-up questions have their own answer editor; this message
+						-- keeps every digit typed into it.
+						if d and not q.followup and not has_text() and not e.cmd and not e.ctrl and not e.alt then
 							local o = q.options[tonumber(d) :: number]
 							if o and props.on_pick then
 								props.on_pick(o.value)
