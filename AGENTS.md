@@ -414,9 +414,13 @@
   - With these, "毛玻璃" can stay on under GNOME.
 - `src/carried_look.rs` carries the old app's look once (beside upstream's
   `carried_settings`): the theme per scheme from `themeSelection` into
-  `theme-choice.json` when it is missing, the scheme, the interface and code
-  font families (`installed:` ones) and sizes (interface 16-based pixels
-  scaled to this app's 13-based sizes). Anything already set here stays.
+  `theme-choice.json` when it is missing, the scheme, the code font family
+  (`installed:` ones), the sizes (interface 16-based pixels scaled to this
+  app's 13-based sizes, rounded down: 18 becomes 14), and the interface font
+  the user chose after comparing, Noto Sans CJK SC (Source Han Sans), instead
+  of the old Sarasa Gothic. Anything already set here stays. HarmonyOS Sans
+  SC, MiSans, OPPO Sans 3.0 and LXGW Neo XiHei were installed under
+  `~/.local/share/fonts` for that comparison (`~/Documents/zeron-fonts/`).
 - Personal locale choice: the rotating "working" words shown while an agent
   thinks (`ds.working.words.*`) stay English in `zh-Hans.json` (Thinking,
   Pondering, …); keep them English through upstream merges.
