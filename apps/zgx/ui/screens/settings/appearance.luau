@@ -27,6 +27,7 @@ search.index(M.ID, ui.t("settings.appearance.title"), ui.t("settings.appearance.
 	{ key = "theme_light", title = ui.t("settings.appearance.theme.light"), terms = ui.t("settings.appearance.theme.terms") },
 	{ key = "theme_dark", title = ui.t("settings.appearance.theme.dark"), terms = ui.t("settings.appearance.theme.terms") },
 	{ key = "themes", title = ui.t("settings.appearance.theme.more"), terms = ui.t("settings.appearance.theme.terms") },
+	{ key = "lunar_graphite", title = ui.t("settings.appearance.theme.lunar_graphite"), terms = ui.t("settings.appearance.theme.lunar_terms") },
 	{ key = "accent", title = ui.t("settings.appearance.accent.label"), terms = ui.t("settings.appearance.accent.terms") },
 	{ key = "reduce_motion", title = ui.t("settings.appearance.reduce_motion.label"), section = ui.t("settings.appearance.motion"), terms = ui.t("settings.appearance.reduce_motion.terms") },
 	{ key = "glass", title = ui.t("settings.appearance.glass.label"), terms = ui.t("settings.appearance.glass.terms") },
@@ -41,6 +42,8 @@ search.index(M.ID, ui.t("settings.appearance.title"), ui.t("settings.appearance.
 	{ key = "wallpaper", title = ui.t("settings.appearance.wallpaper.label"), section = ui.t("settings.appearance.new_chat"), terms = ui.t("settings.appearance.wallpaper.terms") },
 	{ key = "wallpaper_image", title = ui.t("settings.appearance.wallpaper.image.label"), section = ui.t("settings.appearance.new_chat"), terms = ui.t("settings.appearance.wallpaper.image.terms") },
 	{ key = "wallpaper_library", title = ui.t("settings.appearance.library.title"), section = ui.t("settings.appearance.new_chat"), terms = ui.t("settings.appearance.library.terms") },
+	{ key = "wallpaper_folder", title = ui.t("settings.appearance.library.folder"), terms = ui.t("settings.appearance.library.folder_terms") },
+	{ key = "wallpaper_refresh", title = ui.t("settings.appearance.library.refresh"), terms = ui.t("settings.appearance.library.refresh_terms") },
 	{ key = "effect", title = ui.t("settings.appearance.effect.label"), section = ui.t("settings.appearance.new_chat"), terms = ui.t("settings.appearance.effect.terms") },
 	{ key = "ascii_earth", title = ui.t("settings.appearance.earth.label"), terms = ui.t("settings.appearance.earth.terms") },
 	{ key = "ascii_earth_live", title = ui.t("settings.appearance.earth.live"), terms = ui.t("settings.appearance.earth.terms") },
@@ -300,15 +303,18 @@ local function theme_rows(): Node
 	local scheme = appearance.scheme
 	return ui.column {
 		w_full = true,
-		ui.show(function(): boolean
-			return scheme:get() ~= "dark"
-		end, theme_row("light")),
-		ui.show(function(): boolean
-			return scheme:get() == "system"
-		end, settings_rule()),
-		ui.show(function(): boolean
-			return scheme:get() ~= "light"
-		end, theme_row("dark")),
+		search.anchor("lunar_graphite", ui.column {
+			w_full = true,
+			ui.show(function(): boolean
+				return scheme:get() ~= "dark"
+			end, theme_row("light")),
+			ui.show(function(): boolean
+				return scheme:get() == "system"
+			end, settings_rule()),
+			ui.show(function(): boolean
+				return scheme:get() ~= "light"
+			end, theme_row("dark")),
+		}),
 		settings_rule(),
 		row("themes", {
 			label = ui.t("settings.appearance.theme.more"),

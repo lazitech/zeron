@@ -28,6 +28,8 @@ local cloud_page = require("@app/screens/settings/cloud")
 local billing_page = require("@app/screens/settings/billing")
 local cloud = require("@account/cloud")
 
+search.index("statistics", ui.t("statistics.title"), ui.t("statistics.search_terms"), {})
+
 type Module = { ID: string, TITLE: string, view: () -> Node }
 
 local function ahead(): string

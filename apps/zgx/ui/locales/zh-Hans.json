@@ -1328,9 +1328,11 @@
         "light": "浅色主题",
         "dark": "深色主题",
         "one": "主题",
-        "terms": "主题 配色 颜色 调色板 vscode",
+        "terms": "主题 配色 颜色 调色板 月球 石墨 theme colors palette Lunar Graphite vscode",
         "more": "全部主题",
-        "more_description": "浏览所有主题，或从 VS Code 导入。"
+        "more_description": "浏览所有主题，或从 VS Code 导入。",
+        "lunar_graphite": "Lunar Graphite",
+        "lunar_terms": "Lunar Graphite palette theme 月球 石墨 调色板 主题"
       },
       "accent": {
         "label": "强调色",
@@ -1459,7 +1461,9 @@
         "source": "来源",
         "choose": "选择 {title}",
         "selected": "已选择",
-        "terms": "壁纸 文件夹 图库 图片 月球 wallpaper folder gallery images photos lunar moon"
+        "terms": "壁纸 文件夹 图库 壁纸图库 图片 月球 wallpaper folder gallery images photos lunar moon",
+        "folder_terms": "wallpaper folder choose 壁纸 文件夹 壁纸文件夹 选择",
+        "refresh_terms": "wallpaper gallery refresh rescan 壁纸 图库 刷新"
       },
       "earth": {
         "label": "ASCII Earth",
@@ -1584,24 +1588,24 @@
       "check_again": "再次检查",
       "enabled": {
         "label": "截取 Appshots",
-        "terms": "截图 窗口 screenshot window",
+        "terms": "截图 窗口 capture appshots screenshot window",
         "description": "截取的内容会设为待提交，供查看，绝不会自动发送。"
       },
       "sound": {
         "label": "截取声音",
-        "terms": "提示音 chime",
+        "terms": "提示音 截取声音 capture sound chime",
         "description": "Appshot 准备就绪时播放声音。"
       },
       "shortcut": {
         "label": "全局快捷键",
         "preferred_label": "首选快捷键",
-        "terms": "快捷键 按键 hotkey keys",
+        "terms": "快捷键 全局快捷键 按键 global shortcut hotkey keys",
         "ready": "其他应用处于前台时也可使用此快捷键。",
         "unavailable": "此快捷键不可用。请选择其他组合键。"
       },
       "destination": {
         "label": "目标位置",
-        "terms": "会话 输入框 session composer",
+        "terms": "会话 输入框 目标位置 destination session composer",
         "last_description": "使用已打开的会话，或返回上次用于 Appshot 的会话。",
         "new_description": "在新会话的输入框中将截取内容设为待提交，保留现有草稿。",
         "automatic_description": "使用已打开的会话；没有打开的会话时使用新会话输入框。",
@@ -1611,13 +1615,13 @@
       },
       "capture": {
         "label": "窗口截取",
-        "terms": "屏幕录制 权限 screen recording permission",
+        "terms": "屏幕录制 窗口截取 权限 window capture screen recording permission",
         "description": "屏幕录制允许 Zeron 截取最前方的窗口。macOS 可能要求重新启动一次。",
         "allow": "允许截取窗口"
       },
       "text": {
         "label": "应用文本",
-        "terms": "辅助功能 权限 accessibility permission",
+        "terms": "辅助功能 应用文本 权限 application text accessibility permission",
         "description": "辅助功能可添加可见及屏幕外的应用文本。不启用也可以截图。",
         "allow": "启用文本截取"
       }
@@ -1941,7 +1945,7 @@
       },
       "updates": {
         "label": "检查更新",
-        "terms": "更新 升级 最新 发布 下载 安装 update upgrade newest release download install"
+        "terms": "更新 检查更新 升级 最新 发布 下载 安装 check for updates update upgrade newest release download install"
       },
       "release_notes": {
         "label": "版本说明",
@@ -2009,7 +2013,7 @@
       },
       "beta": {
         "label": "获取测试版更新",
-        "terms": "测试版 抢先 渠道 稳定版 beta stable",
+        "terms": "测试版 抢先 渠道 稳定版 get beta updates beta early test channel stable preview next",
         "on": "正在获取测试版更新。关闭即可回到稳定版。",
         "off": "抢先试用下一版 Zeron。需要 macOS {version} 或更高版本。",
         "off_any": "抢先试用下一版 Zeron。"
@@ -4362,6 +4366,7 @@
     "projects": "Projects",
     "models": "Models",
     "tokens": "Token",
-    "no_records": "暂无可显示的记录"
+    "no_records": "暂无可显示的记录",
+    "search_terms": "statistics usage tokens heatmap 统计 用量 消耗 热力图"
   }
 }

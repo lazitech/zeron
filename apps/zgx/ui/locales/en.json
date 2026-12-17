@@ -1328,9 +1328,11 @@
         "light": "Light theme",
         "dark": "Dark theme",
         "one": "Theme",
-        "terms": "theme colors colours palette vscode dracula",
+        "terms": "theme colors colours palette vscode dracula Lunar Graphite 月球 石墨 主题 调色板",
         "more": "All themes",
-        "more_description": "Browse every theme, or import one from VS Code."
+        "more_description": "Browse every theme, or import one from VS Code.",
+        "lunar_graphite": "Lunar Graphite",
+        "lunar_terms": "Lunar Graphite palette theme 月球 石墨 调色板 主题"
       },
       "accent": {
         "label": "Accent color",
@@ -1459,14 +1461,16 @@
         "source": "Source",
         "choose": "Choose {title}",
         "selected": "Selected",
-        "terms": "wallpaper folder gallery images photos lunar moon"
+        "terms": "wallpaper folder gallery images photos lunar moon 壁纸 文件夹 图库 壁纸图库 图片 月球",
+        "folder_terms": "wallpaper folder choose 壁纸 文件夹 壁纸文件夹 选择",
+        "refresh_terms": "wallpaper gallery refresh rescan 壁纸 图库 刷新"
       },
       "earth": {
         "label": "ASCII Earth",
         "description": "A slowly rotating globe with real land and satellite clouds.",
         "live": "Live cloud updates",
         "live_description": "Refresh the global cloud map every three hours. Keeps the latest image offline.",
-        "terms": "ASCII Earth globe clouds satellite NASA EUMETSAT live background",
+        "terms": "ASCII Earth globe clouds satellite NASA EUMETSAT live background 地球 云图 卫星 实时 实时云图更新 背景",
         "offline": "Bundled satellite snapshot; opens instantly offline.",
         "bundled_retrieved": "Bundled snapshot retrieved {time}",
         "retrieved": "Cloud map retrieved {time}",
@@ -1584,24 +1588,24 @@
       "check_again": "Check again",
       "enabled": {
         "label": "Capture Appshots",
-        "terms": "screenshot window",
+        "terms": "screenshot window 截图 窗口",
         "description": "Captures are staged for review and never sent automatically."
       },
       "sound": {
         "label": "Capture sound",
-        "terms": "chime",
+        "terms": "chime 提示音 截取声音",
         "description": "Play a sound when an Appshot is ready."
       },
       "shortcut": {
         "label": "Global shortcut",
         "preferred_label": "Preferred shortcut",
-        "terms": "hotkey keys",
+        "terms": "hotkey keys 全局快捷键 快捷键 按键",
         "ready": "The shortcut works while another application has focus.",
         "unavailable": "This shortcut is unavailable. Choose a different key combination."
       },
       "destination": {
         "label": "Destination",
-        "terms": "session composer",
+        "terms": "session composer 会话 输入框 目标位置",
         "last_description": "Use the open session, or return to the last session used for an Appshot.",
         "new_description": "Stage captures in a new-session composer, keeping existing drafts intact.",
         "automatic_description": "Use the open session, or the new-session composer when no session is open.",
@@ -1611,13 +1615,13 @@
       },
       "capture": {
         "label": "Window capture",
-        "terms": "screen recording permission",
+        "terms": "screen recording permission 屏幕录制 窗口截取 权限",
         "description": "Screen Recording lets Zeron capture the frontmost window. macOS may request one restart.",
         "allow": "Allow window capture"
       },
       "text": {
         "label": "Application text",
-        "terms": "accessibility permission",
+        "terms": "accessibility permission 辅助功能 应用文本 权限",
         "description": "Accessibility adds visible and off-screen application text. Screenshots work without it.",
         "allow": "Enable text capture"
       }
@@ -1941,7 +1945,7 @@
       },
       "updates": {
         "label": "Check for updates",
-        "terms": "update upgrade newest release download install"
+        "terms": "update upgrade newest release download install 更新 检查更新 升级 最新 下载 安装"
       },
       "release_notes": {
         "label": "Release notes",
@@ -2009,7 +2013,7 @@
       },
       "beta": {
         "label": "Get beta updates",
-        "terms": "beta early test channel stable preview next",
+        "terms": "beta early test channel stable preview next 获取测试版更新 测试版 抢先 渠道 稳定版",
         "on": "You're getting beta updates. Turn this off to go back to Stable.",
         "off": "Try the next Zeron early. Needs macOS {version} or later.",
         "off_any": "Try the next Zeron early."
@@ -4362,6 +4366,7 @@
     "projects": "Projects",
     "models": "Models",
     "tokens": "Tokens",
-    "no_records": "No records to show"
+    "no_records": "No records to show",
+    "search_terms": "statistics usage tokens heatmap 统计 用量 消耗 热力图"
   }
 }

@@ -1,16 +1,26 @@
 #!/usr/bin/env python3
-"""Keep runnable Linux Zeron binaries; discard build caches and Rust toolchains."""
+"""Keep a runnable zgx package; discard build caches and Rust toolchains."""
 
 import argparse
+from collections import deque
 import contextlib
 import fcntl
+import importlib.util
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
+
+# Dry runs must not create a Python bytecode cache beside the helper.
+sys.dont_write_bytecode = True
+_spec = importlib.util.spec_from_file_location("zgx_personal_package", Path(__file__).with_name("zgx-personal-package.py"))
+_package = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_package)
 
 
 class CleanupError(Exception):
@@ -39,7 +49,7 @@ def version(binary):
         [str(binary), "--version"], capture_output=True, text=True, timeout=15
     )
     require(
-        result.returncode == 0 and result.stdout.strip().startswith("zeron "),
+        result.returncode == 0 and result.stdout.strip().startswith(binary.name + " "),
         f"Executable check failed for {binary}: {result.stderr.strip()}",
     )
     return result.stdout.strip()
@@ -67,6 +77,38 @@ def check_runtime(binary, deletions):
             )
 
 
+def check_launcher(launcher, package, deletions):
+    # Resolve components ourselves: Path.resolve() hides intermediate links
+    # and directories that cleanup may remove even when the final file stays.
+    pending = deque(launcher.parts[1:])
+    resolved = Path(launcher.anchor)
+    seen = set()
+    hops = 0
+    while pending:
+        part = pending.popleft()
+        resolved = resolved.parent if part == ".." else resolved / part
+        for deletion in deletions if resolved != package / "zeron" else ():
+            require(
+                resolved != deletion and not resolved.is_relative_to(deletion),
+                f"Refusing cleanup: launcher {launcher} resolves to {resolved}, "
+                f"which would be removed ({deletion}). Preserve the GPUI executable "
+                "outside both target directories for rollback (for example "
+                "~/.local/share/zeron-gpui/zeron), then repoint the launcher to "
+                "that saved binary or the kept zgx package's zeron before retrying. "
+                "See docs/development/conda.md for the preserve/rollback steps.",
+            )
+        if resolved.is_symlink():
+            state = (resolved, tuple(pending))
+            require(state not in seen, f"Refusing cleanup: symlink loop in launcher {launcher} at {resolved}.")
+            seen.add(state)
+            hops += 1
+            require(hops <= 40, f"Refusing cleanup: launcher {launcher} exceeds 40 symlink hops.")
+            target = Path(os.readlink(resolved))
+            resolved = Path(target.anchor) if target.is_absolute() else resolved.parent
+            pending.extendleft(reversed(target.parts[1:] if target.is_absolute() else target.parts))
+    return resolved if resolved.exists() else None
+
+
 @contextlib.contextmanager
 def exclusive_locks(paths):
     descriptors = []
@@ -85,6 +127,8 @@ def exclusive_locks(paths):
 
 
 def allocated_bytes(paths):
+    if not paths:
+        return 0
     result = subprocess.run(
         ["du", "-s", "--block-size=1", "--", *(str(path) for path in paths)],
         capture_output=True,
@@ -138,39 +182,65 @@ def check_rust_processes(prefix):
 def clean(args):
     require(sys.platform.startswith("linux"), "This script supports the Linux development environment.")
     repo = Path(__file__).resolve().parent.parent
-    require(
-        (repo / "Cargo.toml").is_file() and (repo / "apps/zeron/Cargo.toml").is_file(),
-        "Run the script from its location in the Zeron repository.",
-    )
+    require((repo / "Cargo.toml").is_file() and (repo / "apps/zgx/Cargo.toml").is_file(),
+            "Run the script from its location in the Zeron repository.")
+    with (repo / "Cargo.toml").open("rb") as source:
+        workspace_version = tomllib.load(source)["workspace"]["package"]["version"]
+
     target = repo / "target"
-    require(target.is_dir() and not target.is_symlink(), f"Not a regular target directory: {target}")
+    zgx_target = repo / "apps/zgx/target"
+    for directory in (target, zgx_target):
+        no_symlink_ancestors(directory, repo)
+        require(not directory.is_symlink(), f"Refusing symlink target: {directory}")
+        require(not directory.exists() or directory.is_dir(), f"Not a target directory: {directory}")
 
-    binaries = []
+    install_root = _package.regular_path(Path(args.install_dir).expanduser())
+    current = install_root / "current"
+    if current.is_symlink():
+        link_target = Path(os.readlink(current))
+        package = _package.regular_path(link_target if link_target.is_absolute() else install_root / link_target)
+        require(package.is_dir(), f"Installed package is not a directory: {current}")
+        require(package.parent == install_root, f"Installed current must point to a version directory in {install_root}")
+        source_kind = "installed"
+    else:
+        require(not current.exists(), f"Installed current must be a symlink: {current}")
+        package = target / "package" / f"zeron-{workspace_version}-linux-{platform.machine()}"
+        no_symlink_ancestors(package, target)
+        require(not package.is_symlink() and package.is_dir(),
+                f"No installed or staged package found: {package}")
+        source_kind = "staged"
+    # An installation may not alias a directory slated for deletion.
+    package = package.resolve(strict=True)
+    user_data = (Path.home() / ".zeron").resolve()
+    require(package != user_data and not package.is_relative_to(user_data),
+            "Refusing to modify a package inside ~/.zeron.")
+    expected = _package.verify_package(package, workspace_version if source_kind == "staged" else None)
+    binaries = [package / "zeron", package / "zeron-engine"]
+
     deletions = []
-    locks = [target / ".cleanup-after-build.lock"]
-    profile_locks = (".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock")
-    for name in ("debug", "release"):
-        profile = target / name
-        require(not profile.is_symlink(), f"Refusing symlink profile: {profile}")
-        if not profile.exists():
+    # Different worktrees may retain the same installed version. Serialize
+    # cleanup there too, even when both targets are absent and Rust is kept.
+    locks = [install_root / ".cleanup-after-build.lock"] if source_kind == "installed" else []
+    lock_names = (".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock")
+    for directory in (target, zgx_target):
+        if not directory.exists():
             continue
-        require(profile.is_dir(), f"Not a profile directory: {profile}")
-        binary = profile / "zeron"
-        # Keep an existing profile's Cargo lock inode throughout cleanup.
-        locks.extend(profile / lock for lock in profile_locks)
-        if binary.exists():
-            binaries.append(binary)
-        deletions.extend(
-            path for path in sorted(profile.iterdir())
-            if path.name != "zeron" and path.name not in profile_locks
-        )
-    require(binaries, "No Zeron executable found. Complete a successful build first.")
-    deletions.extend([target / "tmp", target / ".rustc_info.json"])
-    roots = [target]
+        locks.append(directory / ".cleanup-after-build.lock")
+        for child in sorted(directory.iterdir()):
+            if child.name == ".cleanup-after-build.lock":
+                continue
+            if child.name in ("debug", "release"):
+                require(not child.is_symlink() and child.is_dir(), f"Refusing non-directory profile: {child}")
+                locks.extend(child / name for name in lock_names)
+                deletions.extend(p for p in sorted(child.iterdir()) if p.name not in lock_names)
+            elif child.name == "package" and source_kind == "staged":
+                require(not child.is_symlink() and child.is_dir(), f"Refusing non-directory package: {child}")
+                deletions.extend(p for p in sorted(child.iterdir()) if p.resolve() != package)
+            else:
+                deletions.append(child)
 
-    prefix = None
+    prefix = dev_environment(args.dev_prefix)
     if not args.keep_rust:
-        prefix = dev_environment(args.dev_prefix)
         rust_home = prefix / "share/rustup"
         cache_paths = [prefix / "registry", prefix / "git"]
         cache_paths.extend(rust_home / name for name in ("toolchains", "downloads", "tmp", "update-hashes"))
@@ -178,25 +248,27 @@ def clean(args):
         for path in cache_paths:
             no_symlink_ancestors(path, prefix)
         deletions.extend(cache_paths)
-        # Cargo takes these locks for destructive package-cache mutations.
-        # Keep their inodes so a new Cargo process waits until cleanup ends.
         locks.extend([prefix / ".package-cache-mutate", prefix / ".package-cache"])
-        roots.append(prefix)
-
-    versions = {}
+    for deletion in deletions:
+        # Resolving a symlink slated for unlinking is intentionally unnecessary;
+        # only directories actually removed recursively can contain the package.
+        if not deletion.is_symlink():
+            real = deletion.resolve()
+            require(package != real and not package.is_relative_to(real),
+                    f"Kept package is inside a cleanup path: {deletion}")
+    launcher = Path(args.launcher).expanduser().absolute()
+    launcher_target = check_launcher(launcher, package, deletions)
+    versions = {binary: version(binary) for binary in binaries}
     for binary in binaries:
-        versions[binary] = version(binary)
         check_runtime(binary, deletions)
     if not args.keep_debug_symbols:
         require(shutil.which("strip"), "Install binutils (strip), or use --keep-debug-symbols.")
-    if prefix:
-        check_rust_processes(prefix)
+    check_rust_processes(prefix)
 
-    print("Keep runnable binaries:")
-    for binary in binaries:
-        print(f"  {binary} ({versions[binary]})")
+    print(f"Keep {source_kind} package: {package} (zeron {expected['version']}, engine {expected['engine_version']})")
+    print(f"Launcher: {launcher} -> {launcher_target if launcher_target is not None else '(missing)'}")
     if not args.keep_debug_symbols:
-        print("Remove DWARF debug symbols from the kept binaries.")
+        print("Remove DWARF debug symbols from the kept executables.")
     print("Remove build caches and tools:")
     for path in deletions:
         if path.exists() or path.is_symlink():
@@ -205,20 +277,22 @@ def clean(args):
         print("Dry run: no files changed.")
         return
 
+    roots = [path for path in (target, zgx_target, prefix if not args.keep_rust else None) if path and path.exists()]
+    if source_kind == "installed" and not any(package.is_relative_to(root) for root in roots):
+        roots.append(package)
     with exclusive_locks(locks), contextlib.ExitStack() as stack:
-        if prefix:
-            check_rust_processes(prefix)
+        check_launcher(launcher, package, deletions)
+        check_rust_processes(prefix)
+        require(_package.verify_package(package) == expected, "Package changed during cleanup.")
         before = allocated_bytes(roots)
         prepared = []
-        # Prepare and validate every copy before replacing a binary or deleting
-        # caches. A copy also breaks Cargo's hard links into target/deps.
         for binary in binaries:
             require(version(binary) == versions[binary], f"Binary changed during cleanup: {binary}")
             check_runtime(binary, deletions)
             if args.keep_debug_symbols:
                 continue
-            directory = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix=".cleanup-stage-", dir=binary.parent)))
-            staged = directory / "zeron"
+            directory = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix=".cleanup-stage-", dir=package)))
+            staged = directory / binary.name
             shutil.copy2(binary, staged)
             subprocess.run(["strip", "--strip-debug", "--", str(staged)], check=True)
             require(version(staged) == versions[binary], f"Stripped binary validation failed: {binary}")
@@ -230,14 +304,15 @@ def clean(args):
             os.replace(staged, binary)
         for path in deletions:
             remove(path)
-        for binary in binaries:
-            require(version(binary) == versions[binary], f"Final executable validation failed: {binary}")
+        require(_package.verify_package(package) == expected, "Final package validation failed.")
         after = allocated_bytes(roots)
 
-    print(f"Freed approximately {max(0, before - after) / 1024**3:.2f} GiB.")
-    print("Launch directly with zeron; cargo run requires reinstalling Rust and rebuilding.")
-    if prefix:
-        print("Before the next build: activate zeron-dev, run ./scripts/bootstrap-conda-rust.sh, then cargo build -p zeron.")
+    remaining = allocated_bytes([p for p in (target, zgx_target) if p.exists()])
+    freed = max(0, before - after)
+    print(f"Freed approximately {freed} bytes ({freed / 1024**3:.2f} GiB).")
+    print(f"Remaining targets: {remaining} bytes ({remaining / 1024**3:.2f} GiB).")
+    if not args.keep_rust:
+        print("Before the next build: activate zeron-dev and run ./scripts/bootstrap-conda-rust.sh.")
     print("A running Zeron may retain its old binary on disk until restarted.")
 
 
@@ -247,10 +322,12 @@ def main():
     parser.add_argument("--keep-rust", action="store_true", help="Keep Rust toolchains and Cargo download caches; only clean target.")
     parser.add_argument("--keep-debug-symbols", action="store_true", help="Keep the executable's debug symbols.")
     parser.add_argument("--dev-prefix", type=Path, help="Explicit envs/zeron-dev path instead of the active/default environment.")
+    parser.add_argument("--install-dir", default=Path.home() / ".local/share/zeron-app", type=Path, help="Installation root containing current (default: ~/.local/share/zeron-app).")
+    parser.add_argument("--launcher", default=Path.home() / ".local/bin/zeron", type=Path, help="Launcher to protect from deletion (default: ~/.local/bin/zeron).")
     args = parser.parse_args()
     try:
         clean(args)
-    except (CleanupError, OSError, subprocess.SubprocessError) as error:
+    except (CleanupError, ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as error:
         print(f"Cleanup stopped: {error}", file=sys.stderr)
         return 1
     return 0
