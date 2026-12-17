@@ -16,6 +16,7 @@ local state = require("@app/screens/panel/state")
 require("@app/screens/panel/lanes_seen")
 local Files = require("@app/screens/files")
 local FilePaths = require("@app/screens/files/paths")
+local sessions = require("@account/sessions")
 local shell_view: any = nil
 do
 	local ok, found = pcall(function()
@@ -817,6 +818,8 @@ M.Panel = ui.component(function(props: Props): Node
 							local target = if tab.file_session then FilePaths.target_of(nil, tab.file_session) else FilePaths.target_of(project, session)
 							payload.paths = { path }
 							payload.root = if target then target.root else nil
+							payload.source_device = if target then target.device or sessions.here:peek() else nil
+							payload.workspace_file = true
 						end
 					elseif tab.kind == "side_chat" and tab.chat and lanes_card
 						and lanes_card.unsent:peek()[tab.chat] == nil and lanes_card.forks:peek()[tab.chat] == nil then

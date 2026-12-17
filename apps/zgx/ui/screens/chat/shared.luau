@@ -754,12 +754,33 @@ local function workspace_paths(payload: any): { string }?
 	return nil
 end
 
+-- Workspace paths belong to their source machine. The upload path reads only
+-- local files, so it cannot transfer a file from an arbitrary remote host.
+local open_session = ui.shared("chat.session", nil :: any)
+local function destination_device(key: string?): string?
+	local now = sessions.now:peek()
+	local id = key or M.showing()
+	for _, c in now.chats do
+		if c.id == id then return c.device end
+	end
+	for _, list in now.children or {} do
+		for _, c in list do
+			if c.id == id then return c.device end
+		end
+	end
+	local open = open_session:peek()
+	if open and open.id == id then return open.device or now.here end
+	local project = route.project:peek()
+	return if id == "" then (if project then project.device else now.here) else nil
+end
+
 local function zone_props(
 	map: any,
 	zone: string,
 	key: string?,
 	landed: (() -> ())?,
-	target: { text: State<string>, atoms: State<{ ComposerAtoms.AtomEntry }> }?
+	target: { text: State<string>, atoms: State<{ ComposerAtoms.AtomEntry }> }?,
+	device: (() -> string?)?
 ): { [string]: any }
 	local function land()
 		map:set({})
@@ -792,6 +813,12 @@ local function zone_props(
 		on_drop = function(payload: any)
 			local paths = workspace_paths(payload)
 			if paths then
+				local destination = (if device then device() else nil) or destination_device(key)
+				if payload.workspace_file and (not payload.source_device or not destination or payload.source_device ~= destination) then
+					toast.show { title = locale.s("chat.composer.cross_device_file"), tone = "warning" }
+					land()
+					return
+				end
 				local items = M.add_to_chat(paths, payload.root, key)
 				if target or key == nil then
 					M.insert_cargo_chips(items, target)
@@ -804,17 +831,18 @@ local function zone_props(
 	}
 end
 
-function M.drop_zone(zone: string): { [string]: any }
-	return zone_props(M.dropping, zone, nil)
+function M.drop_zone(zone: string, device: (() -> string?)?): { [string]: any }
+	return zone_props(M.dropping, zone, nil, nil, nil, device)
 end
 
 function M.own_drop_zone(
 	zone: string,
 	key: string,
 	landed: () -> (),
-	target: { text: State<string>, atoms: State<{ ComposerAtoms.AtomEntry }> }?
+	target: { text: State<string>, atoms: State<{ ComposerAtoms.AtomEntry }> }?,
+	device: (() -> string?)?
 ): ({ [string]: any }, () -> boolean, () -> boolean)
-	return zone_props(M.dropping_own, zone, key, landed, target),
+	return zone_props(M.dropping_own, zone, key, landed, target, device),
 		function(): boolean
 			local what = M.dropping_own:get()[zone]
 			return what ~= nil and what ~= "session"

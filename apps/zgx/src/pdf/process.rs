@@ -6,7 +6,7 @@ use std::{
     io::{self, BufReader, Read, Write},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, TryLockError,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -15,6 +15,7 @@ use std::{
 
 const MAX_WORKERS: usize = 2;
 const RENDER_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const CANCELLED: &str = "The PDF page is no longer shown.";
 type Reply<T> = mpsc::Sender<Result<T, String>>;
 type Request = (Raster, Reply<Vec<u8>>);
 
@@ -173,10 +174,22 @@ impl Worker {
         }
     }
 
-    pub fn render(&self, index: usize, width: u32, height: u32) -> Result<Vec<u8>, String> {
-        self.render_with_timeout(index, width, height, RENDER_TIMEOUT)
+    pub fn render_while(
+        &self,
+        index: usize,
+        width: u32,
+        height: u32,
+        wanted: impl Fn() -> bool,
+    ) -> Result<Vec<u8>, String> {
+        self.render_with_timeout_while(index, width, height, RENDER_TIMEOUT, wanted)
     }
 
+    #[cfg(test)]
+    fn render(&self, index: usize, width: u32, height: u32) -> Result<Vec<u8>, String> {
+        self.render_while(index, width, height, || true)
+    }
+
+    #[cfg(test)]
     fn render_with_timeout(
         &self,
         index: usize,
@@ -184,14 +197,37 @@ impl Worker {
         height: u32,
         timeout: Duration,
     ) -> Result<Vec<u8>, String> {
+        self.render_with_timeout_while(index, width, height, timeout, || true)
+    }
+
+    fn render_with_timeout_while(
+        &self,
+        index: usize,
+        width: u32,
+        height: u32,
+        timeout: Duration,
+        wanted: impl Fn() -> bool,
+    ) -> Result<Vec<u8>, String> {
         let request = Raster {
             index,
             width,
             height,
         };
         request.byte_len().ok_or(COMPLEX)?;
-        let mut slot = self.instance.lock().unwrap();
+        let mut slot = loop {
+            if !wanted() {
+                return Err(CANCELLED.into());
+            }
+            match self.instance.try_lock() {
+                Ok(slot) => break slot,
+                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(50)),
+                Err(TryLockError::Poisoned(_)) => panic!("PDF renderer lock poisoned"),
+            }
+        };
         loop {
+            if !wanted() {
+                return Err(CANCELLED.into());
+            }
             if slot
                 .as_ref()
                 .is_none_or(|instance| instance.token.evicted.load(Ordering::Acquire))
@@ -199,6 +235,9 @@ impl Worker {
                 self.start(&mut slot)?;
             }
             let instance = slot.as_ref().unwrap();
+            if !wanted() {
+                return Err(CANCELLED.into());
+            }
             let (reply, response) = mpsc::channel();
             {
                 let mut workers = WORKERS.lock().unwrap();
@@ -407,6 +446,54 @@ mod tests {
         assert_eq!(WORKERS.lock().unwrap().len(), MAX_WORKERS);
         drop((first, second, third));
         assert!(WORKERS.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn cancelled_page_waiting_for_same_document_never_rasterizes() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        let worker = Arc::new(Worker {
+            bytes: Arc::new(test_pdf(2)),
+            instance: Mutex::new(None),
+            hook: Some("stall"),
+        });
+        worker.start(&mut worker.instance.lock().unwrap()).unwrap();
+        let first_worker = worker.clone();
+        let first = std::thread::spawn(move || {
+            first_worker.render_with_timeout(0, 200, 100, Duration::from_secs(3))
+        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while worker.instance.try_lock().is_ok() {
+            assert!(
+                Instant::now() < deadline,
+                "first render never acquired its document"
+            );
+            std::thread::yield_now();
+        }
+
+        let wanted = Arc::new(AtomicBool::new(true));
+        let flag = wanted.clone();
+        let second_worker = worker.clone();
+        let (checked, waiting) = mpsc::channel();
+        let (result_tx, result_rx) = mpsc::channel();
+        let second = std::thread::spawn(move || {
+            let result = second_worker.render_while(1, 200, 100, || {
+                let _ = checked.send(());
+                flag.load(Ordering::SeqCst)
+            });
+            result_tx.send(result).unwrap();
+        });
+        waiting.recv_timeout(Duration::from_secs(1)).unwrap();
+        wanted.store(false, Ordering::SeqCst);
+        let result = result_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("cancelled render remained blocked");
+        assert_eq!(result.unwrap_err(), CANCELLED);
+        assert!(
+            !first.is_finished(),
+            "the second returned before the first released the document"
+        );
+        second.join().unwrap();
+        assert!(first.join().unwrap().unwrap_err().contains("timed out"));
     }
 
     #[test]

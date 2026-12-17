@@ -1,6 +1,26 @@
 //! Small wiring layer between the ordinary transcript view and worker watches.
 use super::*;
 
+fn worker_session(
+    id: &str,
+    parent: &str,
+    device: &str,
+    cwd: Option<&str>,
+    working: bool,
+    unavailable: bool,
+) -> Value {
+    Value::from_json(
+        &json!({
+            "id": id, "harness": "codex", "mark": "openai", "working": working,
+            "codex_flow_unavailable": unavailable,
+            "file_session": { "id": parent, "device": device, "cwd": cwd,
+                "absolute_paths": cwd.is_some_and(|path| path.starts_with('/')) },
+        })
+        .to_string(),
+    )
+    .unwrap()
+}
+
 impl View {
     pub(super) fn publish_worker_messages(&self, rows: Vec<Value>) {
         self.messages.signal().mutate(|value| {
@@ -77,16 +97,34 @@ impl View {
             return;
         };
         let chats = CHATS.with(Rc::clone);
+        let device = params["targetDeviceId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let row = chats.chat(&parent).unwrap_or(Json::Null);
+        let device = if device == "local" {
+            row["deviceId"]
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| chats.here.borrow().clone())
+                .unwrap_or_default()
+        } else {
+            device
+        };
+        let cwd = row["cwd"].as_str().map(str::to_owned);
         if params["targetDeviceId"].as_str() == chats.here.borrow().as_deref()
             || params["targetDeviceId"] == "local"
         {
             params.as_object_mut().unwrap().remove("targetDeviceId");
         }
-        self.session.set(Value::record([
-            ("id", Value::from(id)),
-            ("harness", Value::from("codex")),
-            ("mark", Value::from("openai")),
-        ]));
+        self.session.set(worker_session(
+            id,
+            &parent,
+            &device,
+            cwd.as_deref(),
+            false,
+            false,
+        ));
         let generation = self.generation.get();
         let (item, end) = (Rc::downgrade(self), Rc::downgrade(self));
         let watch = rpc.watch_ending(
@@ -106,33 +144,33 @@ impl View {
                 // Worker frames already contain the bounded latest twenty attempts.
                 // Diffing them keeps unchanged entries and their Luau values in place.
                 view.heard_frame(json!({ "reset": entries }));
-                view.session.set(Value::record([
-                    (
-                        "id",
-                        Value::from(view.open_id().unwrap_or_default().as_str()),
-                    ),
-                    ("harness", Value::from("codex")),
-                    ("mark", Value::from("openai")),
-                    (
-                        "working",
-                        Value::Bool(frame["live"].as_bool() == Some(true)),
-                    ),
-                ]));
+                let worktree = frame["worktree"]
+                    .as_str()
+                    .filter(|p| !p.is_empty())
+                    .or(cwd.as_deref());
+                view.session.set(worker_session(
+                    &view.open_id().unwrap_or_default(),
+                    &parent,
+                    &device,
+                    worktree,
+                    frame["live"].as_bool() == Some(true),
+                    false,
+                ));
             },
             move |why| {
                 if why == "done" {
                     return;
                 }
                 if let Some(view) = end.upgrade().filter(|v| v.generation.get() == generation) {
-                    view.session.set(Value::record([
-                        (
-                            "id",
-                            Value::from(view.open_id().unwrap_or_default().as_str()),
-                        ),
-                        ("harness", Value::from("codex")),
-                        ("mark", Value::from("openai")),
-                        ("codex_flow_unavailable", Value::Bool(true)),
-                    ]));
+                    // Keep the last workspace context even if an older host
+                    // ends the watch after publishing a transcript.
+                    let mut session: Json = view
+                        .session
+                        .with_untracked(|v| serde_json::from_str(&v.to_json()).unwrap());
+                    session["codex_flow_unavailable"] = json!(true);
+                    session["working"] = json!(false);
+                    view.session
+                        .set(Value::from_json(&session.to_string()).unwrap());
                 }
             },
         );

@@ -3321,6 +3321,7 @@
       "couldnt_stop_task": "Couldn't stop that process",
       "commands_or_skills": "commands or skills",
       "drop_to_mention": "Drop to mention",
+      "cross_device_file": "Files can't be dragged between devices. Open the file on this device first.",
       "mention_sections": {
         "files": "Files",
         "chats": "Chats",

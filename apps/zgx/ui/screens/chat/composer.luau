@@ -1403,7 +1403,7 @@ local function Composer(): Node
 
 	local page = ui.ref()
 	local page_h = ui.state("chat_page_h", 0)
-	local composer_zone = shared.drop_zone("composer")
+	local composer_zone = shared.drop_zone("composer", run_device)
 	local counted = false
 	ui.on_mount(function()
 		if not counted then
