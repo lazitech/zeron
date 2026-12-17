@@ -265,3 +265,18 @@ test("a trigger closed, deleted and typed again opens its list again", function(
 		expect(shown()).to_be(true)
 	end
 end)
+
+test("a new chat with no project lists the agent's commands from its device's home", function()
+	local app = mount("chat_fixture.luau")
+	app:resize(900, 700)
+	app:command("go_new_no_project")
+	settle(app)
+	app:type("role:textbox", "/")
+	settle(app)
+	expect(app:state("calls")).to_contain(":home")
+	expect(app:has('role:option "/review"')).to_be(true)
+	app:fill("role:textbox", "$")
+	settle(app)
+	expect(app:has('role:option "Code Review"')).to_be(true)
+	expect(app:error()).to_be(nil)
+end)

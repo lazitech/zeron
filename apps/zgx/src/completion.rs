@@ -34,20 +34,8 @@ async fn invocations(arg: Value, local: Rc<RefCell<Option<String>>>) -> Result<V
         return Err("no agent".into());
     }
     let target = arg.field("target").ok_or("no target")?;
-    let mut params = Map::new();
+    let mut params = place(target)?;
     params.insert("harness".into(), Json::String(harness));
-    let chat = text(target.field("chat"));
-    let space = text(target.field("space"));
-    let path = text(target.field("path"));
-    if !chat.is_empty() {
-        params.insert("chatId".into(), Json::String(chat));
-    } else if !space.is_empty() {
-        params.insert("spaceId".into(), Json::String(space));
-    } else if !path.is_empty() {
-        params.insert("path".into(), Json::String(path));
-    } else {
-        return Err("no session or project".into());
-    }
     let device = text(target.field("device"));
     if !device.is_empty() && local_device(&local).await.is_none_or(|here| here != device) {
         params.insert("targetDeviceId".into(), Json::String(device));
@@ -64,6 +52,26 @@ async fn invocations(arg: Value, local: Rc<RefCell<Option<String>>>) -> Result<V
         fields.push(("warning", Value::from(warning.as_str())));
     }
     Ok(Value::record(fields))
+}
+
+/// Where to list from: a chat, a project, a path, or (personal) `home`, a new
+/// chat with no project, which sends no place so the engine lists from the
+/// device's home directory.
+fn place(target: &Value) -> Result<Map<String, Json>, String> {
+    let mut params = Map::new();
+    let chat = text(target.field("chat"));
+    let space = text(target.field("space"));
+    let path = text(target.field("path"));
+    if !chat.is_empty() {
+        params.insert("chatId".into(), Json::String(chat));
+    } else if !space.is_empty() {
+        params.insert("spaceId".into(), Json::String(space));
+    } else if !path.is_empty() {
+        params.insert("path".into(), Json::String(path));
+    } else if !target.field("home").is_some_and(Value::truthy) {
+        return Err("no session or project".into());
+    }
+    Ok(params)
 }
 
 async fn join<A, B>(a: impl Future<Output = A>, b: impl Future<Output = B>) -> (A, B) {
@@ -212,6 +220,15 @@ fn candidates(commands: &[Json], skills: &[Json]) -> Vec<Row> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_chat_with_no_project_lists_from_home() {
+        let home = Value::record([("home", Value::Bool(true)), ("device", Value::from("mac"))]);
+        assert!(place(&home).unwrap().is_empty(), "no place: the engine uses the device's home");
+        let space = Value::record([("space", Value::from("p1")), ("home", Value::Bool(true))]);
+        assert_eq!(place(&space).unwrap()["spaceId"], "p1");
+        assert!(place(&Value::record([("device", Value::from("mac"))])).is_err());
+    }
 
     fn decode(link: &str) -> Json {
         let hex = link.split("zeron-invoke:").nth(1).unwrap().trim_end_matches(')');

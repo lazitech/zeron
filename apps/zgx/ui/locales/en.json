@@ -2439,7 +2439,7 @@
     "activity": {
       "title": "Activity",
       "terms": "activity inbox sidebar working sleep asleep snooze archive auto-archive idle",
-      "description": "One list of the chats that need you, the latest at the top. Working, asleep and archived chats fold away at its end.",
+      "description": "One list of the chats that need you, the latest at the top. Working chats lead it; asleep and archived chats fold away at its end.",
       "view": {
         "label": "Activity sidebar",
         "description": "Show the sidebar as Activity instead of grouped by project or device. Also in the sidebar's … menu.",
@@ -2447,8 +2447,8 @@
       },
       "list_section": "Activity",
       "working": {
-        "label": "Fold working chats into Working",
-        "description": "A chat moves into Working while its agent runs, or waits on work that will wake it, and comes back to the top when it's done or needs you.",
+        "label": "Gather working chats into Working, at the top",
+        "description": "A chat moves into Working, above the list, while its agent runs or waits on work that will wake it, and comes back to the list when it's done or needs you.",
         "terms": "running agent shelf"
       },
       "sleep": {

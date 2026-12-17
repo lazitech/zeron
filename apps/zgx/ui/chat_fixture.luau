@@ -723,7 +723,7 @@ end
 local Invocations = require("@app/screens/chat/invocations")
 local invocations_stub = Invocations :: any
 invocations_stub.read = function(harness: string, target: any): any
-	note(`invocations:{harness}:{target.chat or target.space or "?"}`)
+	note(`invocations:{harness}:{target.chat or target.space or (if target.home then "home" else "?")}`)
 	return settled({
 		rows = {
 			{ kind = "command", name = "review", label = "/review", detail = "Review the diff · <branch>", link = "[/review](zeron-invoke:7b226b696e64223a22636f6d6d616e64222c226e616d65223a22726576696577227d)" },
@@ -2113,6 +2113,13 @@ ui.command {
 	title = "New chat",
 	run = function()
 		route.new_chat()
+	end,
+}
+ui.command {
+	id = "go_new_no_project",
+	title = "New chat, no project",
+	run = function()
+		route.new_chat("none", "mac")
 	end,
 }
 ui.command {

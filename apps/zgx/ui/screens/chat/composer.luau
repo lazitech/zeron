@@ -691,7 +691,14 @@ local function Composer(): Node
 		end
 		local p = route.project:get()
 		if not p then
-			return nil
+			-- Personal: with no project a new chat runs in a fresh scratch folder,
+			-- so `/` and `$` list the agent's user-level commands and skills from
+			-- the chosen device's home (the cloud has no such listing).
+			local d = device:get()
+			if d == Where.CLOUD then
+				return nil
+			end
+			return { device = d, home = true }
 		end
 		local target: Invocations.Target = { space = p.id :: string, device = p.device :: string? }
 		return target

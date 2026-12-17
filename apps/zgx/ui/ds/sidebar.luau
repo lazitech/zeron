@@ -1984,16 +1984,26 @@ return ui.component(function(props: Props): Node
 		local activity_open = opened["::activity"]
 		local function shelf_open(key: string): State<boolean>
 			local k = `::shelf:{key}`
+			-- Personal: the working shelf leads the list, so it starts open and
+			-- only a fold the user makes is kept; the other shelves start folded.
+			local leads = key == "working"
+			local function shown(v: any): boolean
+				return if leads then v ~= false else v == true
+			end
 			return {
 				get = function(_): boolean
-					return folded:get()[k] == true
+					return shown(folded:get()[k])
 				end,
 				peek = function(_): boolean
-					return folded:peek()[k] == true
+					return shown(folded:peek()[k])
 				end,
 				set = function(_, on: boolean)
 					local f = table.clone(folded:peek())
-					f[k] = if on then true else nil
+					if leads then
+						f[k] = if on then nil else false
+					else
+						f[k] = if on then true else nil
+					end
 					folded:set(f)
 				end,
 			} :: any
@@ -2488,32 +2498,37 @@ return ui.component(function(props: Props): Node
 				end)
 				return all
 			end
+			-- Personal: chats under way lead the list (进行中), then activity, then
+			-- the asleep and archived shelves.
+			local function shelf_rows(key: string, title: string, sessions: { Session })
+				if #sessions == 0 then
+					return
+				end
+				local f = fold.shelf(key)
+				add({ kind = "title", key = `title:{key}`, place = "regular", chain = {}, title = title, n = #sessions, fold = function(): Fold
+					return fold.shelf(key)
+				end, open = fold.shelf_open(key), base = title_h })
+				if f.present then
+					sessions_rows(key, sessions, "none", { f }, "regular")
+				end
+			end
+			shelf_rows("working", "ds.sidebar.working", ranked(shelved.working))
 			local lf = fold.activity()
 			add({ kind = "title", key = "title:activity", place = "regular", chain = {}, title = "ds.sidebar.activity", n = #list, fold = fold.activity, open = fold.activity_open, base = title_h })
 			if lf.present then
 				sessions_rows("activity", ranked(list), "none", { lf }, "regular")
 			end
 			local shelves = {
-				{ key = "working", title = "ds.sidebar.working", sessions = ranked(shelved.working) },
 				{ key = "asleep", title = "ds.sidebar.asleep", sessions = ranked(shelved.asleep) },
 			}
 			local stored: { Session } = if props.archived then follow(props.archived, {} :: { Session }) else {}
-			if #shelved.working + #shelved.asleep + #stored > 0 then
+			if #shelved.asleep + #stored > 0 then
 				add({ kind = "spacer", key = "spacer", place = "regular", chain = {}, base = function(): number
 					return 0
 				end })
 			end
 			for _, one in shelves do
-				if #one.sessions > 0 then
-					local key = one.key
-					local f = fold.shelf(key)
-					add({ kind = "title", key = `title:{key}`, place = "regular", chain = {}, title = one.title, n = #one.sessions, fold = function(): Fold
-						return fold.shelf(key)
-					end, open = fold.shelf_open(key), base = title_h })
-					if f.present then
-						sessions_rows(key, one.sessions, "none", { f }, "regular")
-					end
-				end
+				shelf_rows(one.key, one.title, one.sessions)
 			end
 			if #stored > 0 then
 				local af = fold.shelf("archived")

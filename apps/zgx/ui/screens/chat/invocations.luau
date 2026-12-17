@@ -4,7 +4,8 @@ local M = {}
 
 export type Row = { kind: "command" | "skill", name: string, label: string, detail: string, link: string }
 export type Catalog = { state: "loading" | "ready" | "failed", rows: { Row }, warning: string?, error: string? }
-export type Target = { chat: string?, space: string?, device: string?, path: string? }
+-- `home`: a new chat with no project, listed from its device's home (personal).
+export type Target = { chat: string?, space: string?, device: string?, path: string?, home: boolean? }
 
 local CATALOGS = ui.state("chat_invocations", {} :: { [string]: Catalog })
 local PICKS = ui.state("chat_invocation_picks", {} :: { [string]: string })
@@ -17,7 +18,7 @@ function M.key(harness: string?, target: Target?): string?
 	if not harness or not target then
 		return nil
 	end
-	local place = target.chat or target.space or target.path
+	local place = target.chat or target.space or target.path or (if target.home then "~" else nil)
 	if not place then
 		return nil
 	end
