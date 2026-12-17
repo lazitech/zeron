@@ -32,6 +32,15 @@
   `~/.local/share/zeron-app/<version>` and repoints `current`, and only
   `--link-launcher` repoints `~/.local/bin/zeron`. Previous installs stay for
   rollback. See `docs/development/conda.md` (build, install, rollback).
+- The zgx app builds against a local zgx copy with personal patches:
+  `apps/zgx/.cargo/config.toml` patches every zgx crate to
+  `~/.local/share/zgx-personal` (a config patch wins over `Cargo.toml`, which
+  stays as upstream has it), and `./scripts/zgx-personal-fork.sh` rebuilds
+  that copy from the rev `apps/zgx/Cargo.toml` pins plus
+  `patches/zgx/*.patch`. The only patch so far makes a GNOME wheel notch
+  scroll as GTK does (page^(2/3), about 100 points, instead of a browser's 40).
+  After an upstream merge changes the zgx rev, run the script, then
+  `cargo update --offline` inside `apps/zgx` if `--locked` complains.
 - Build with at most eight jobs and run Cargo builds and test suites one at a
   time: parallel heavy builds froze this machine. Never share one
   `CARGO_TARGET_DIR` between worktrees of this repository.
@@ -310,10 +319,14 @@
   export PATH=/home/lazic/.local/share/codex-flow-shims/zeron:$PATH
   export CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=8
   unset CARGO_TARGET_DIR
+  ./scripts/zgx-personal-fork.sh
   cargo build --locked -p zeron --bin zeron-engine
   (cd apps/zgx && cargo build --locked)
   ```
 
+- 官方更新改了 `apps/zgx/Cargo.toml` 里的 zgx rev 时，先运行
+  `./scripts/zgx-personal-fork.sh` 在新 rev 上重放 `patches/zgx/*.patch`（补丁冲突时
+  按意图更新补丁），再在 `apps/zgx` 里 `cargo update --offline` 让 `Cargo.lock` 指向本地副本。
 - 核对实际 `cargo` / `rustc` 路径和版本，以及系统 `pkg-config`、OpenSSL 配置。
   编译失败时修复根因并重新编译，不跳过失败继续清理或推送。
   所有构建和测试逐个串行运行，不同时跑多套。
@@ -389,9 +402,27 @@
   `apps/zgx/target/debug/zeron-zgx` (staging data, never `~/.zeron`). Copying
   `~/.zeron` into the staging directory would duplicate the device identity,
   cloud session and agent credentials; do not do it without the user's say.
-- On Ubuntu GNOME the zgx window's default "毛玻璃" (frosted glass) material
-  shows the desktop through the window without blur; Settings → Appearance →
-  毛玻璃 turns it off.
+- Personal glass rules (keep through upstream merges):
+  - `ui/ds/desktop_glass.luau`: on Linux, when the desktop reports no blur
+    behind windows (`window.blur` is nil, as on GNOME; only Hyprland reports
+    one), the window's own base token `background` is opaque, so the desktop
+    never shows through; menus, popovers, dialogs and cards keep their glass,
+    which blurs the app's own pixels. Hooked in `ds/look.luau`'s window theme.
+  - `ui/ds/photo_glass.luau`: glass over the homepage photograph (title bar,
+    sidebar, composer and its tray) stays frosted even with "毛玻璃" off; only
+    reduced transparency makes it solid.
+  - With these, "毛玻璃" can stay on under GNOME.
+- `src/carried_look.rs` carries the old app's look once (beside upstream's
+  `carried_settings`): the theme per scheme from `themeSelection` into
+  `theme-choice.json` when it is missing, the scheme, the interface and code
+  font families (`installed:` ones) and sizes (interface 16-based pixels
+  scaled to this app's 13-based sizes). Anything already set here stays.
+- Personal locale choice: the rotating "working" words shown while an agent
+  thinks (`ds.working.words.*`) stay English in `zh-Hans.json` (Thinking,
+  Pondering, …); keep them English through upstream merges.
+- Upstream's "毛玻璃" (frosted glass) material showed the desktop through the
+  window without blur on Ubuntu GNOME; the personal `desktop_glass` rule above
+  keeps the window base opaque there, so the setting can stay on.
 
 ## 使用用户的 Chrome 浏览器
 

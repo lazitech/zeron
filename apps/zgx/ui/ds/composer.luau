@@ -11,6 +11,8 @@ local IconButton = require("@self/icon_button").IconButton
 local status = require("@self/status")
 local markdown = require("@self/markdown_edit")
 local material = require("@self/material")
+-- Personal: over the homepage photograph the composer stays frosted.
+local photo_glass = require("@self/photo_glass")
 local DropOverlay = require("@self/drop_overlay")
 local cargo = require("@self/composer_cargo")
 local Lightbox = require("@self/lightbox")
@@ -2401,10 +2403,10 @@ return ui.component(function(props: Props): Node
 				rounded_tl = 0,
 				rounded_tr = 0,
 				bg = function(): string
-					return if material.see_through() then "$zeron.composer.tint" else "$zeron.composer.solid"
+					return if photo_glass.frosted(props.over_art) then "$zeron.composer.tint" else "$zeron.composer.solid"
 				end,
 				backdrop_blur = function(): number
-					return if material.see_through() then 16 else 0
+					return if photo_glass.frosted(props.over_art) then 16 else 0
 				end,
 			}
 		end, {
@@ -2432,10 +2434,10 @@ return ui.component(function(props: Props): Node
 				border = 1,
 				border_color = "$zeron.composer.edge",
 				bg = function()
-					return if material.see_through() then "$zeron.composer.tint" else "$zeron.composer.solid"
+					return if photo_glass.frosted(props.over_art) then "$zeron.composer.tint" else "$zeron.composer.solid"
 				end,
 				backdrop_blur = function()
-					return if material.see_through() then 16 else 0
+					return if photo_glass.frosted(props.over_art) then 16 else 0
 				end,
 				shadow = function()
 					return if material.see_through() then "$zeron.composer.rest" else "$zeron.composer.shadow"

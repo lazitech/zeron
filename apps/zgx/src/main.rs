@@ -9,6 +9,7 @@ mod acp_registry;
 mod agents;
 mod appshots;
 mod auth;
+mod carried_look;
 mod carried_settings;
 mod chat;
 mod codex_questions;
@@ -490,6 +491,8 @@ fn open_main(cx: &mut WindowContext, inspect: bool) {
         let from = engine::data_dir().map(|dir| dir.join("ui-settings.json"));
         let state = zgx_script::app_data_dir(APP_ID).map(|dir| dir.join("script-state").join("app.luau"));
         carried_settings::carry(from.as_deref(), state.as_deref());
+        // Personal: the old app's theme, scheme and fonts, once.
+        carried_look::carry(engine::data_dir().as_deref(), state.as_deref());
     }
     let live = plugins::prepare_live();
     let prepared = resolve_main_entry(live, &ui_dir());

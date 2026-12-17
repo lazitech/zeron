@@ -156,6 +156,14 @@ function M.window_theme(): { [string]: any }?
 			(out :: any)[k] = v
 		end
 	end
+	-- Personal: an opaque window base where the desktop cannot blur behind it.
+	local desktop = require("@self/desktop_glass").theme()
+	if desktop then
+		out = out or {}
+		for k, v in desktop do
+			(out :: any)[k] = v
+		end
+	end
 	local solid = material.solid_theme()
 	if solid then
 		out = out or {}

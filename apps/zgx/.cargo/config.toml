@@ -1,3 +1,37 @@
 [env]
 LUAU_CXXFLAGS = "-DNDEBUG"
 CFLAGS_aarch64_apple_darwin = "-DMI_ARENA_SLICE_SHIFT=14 -DMI_ENABLE_LARGE_PAGES=0"
+
+# Personal: build against a local zgx copy carrying personal patches
+# (~/.local/share/zgx-personal, branch `personal` on the rev Cargo.toml pins;
+# scripts/zgx-personal-fork.sh rebuilds it). A config patch wins over the
+# manifest's, so Cargo.toml stays as upstream has it.
+[patch.crates-io]
+wgpu-hal = { path = "/home/lazic/.local/share/zgx-personal/vendor/wgpu-hal" }
+winit = { path = "/home/lazic/.local/share/zgx-personal/vendor/winit" }
+accesskit_macos = { path = "/home/lazic/.local/share/zgx-personal/vendor/accesskit_macos" }
+accesskit_consumer = { path = "/home/lazic/.local/share/zgx-personal/vendor/accesskit_consumer" }
+accesskit_atspi_common = { path = "/home/lazic/.local/share/zgx-personal/vendor/accesskit_atspi_common" }
+accesskit_unix = { path = "/home/lazic/.local/share/zgx-personal/vendor/accesskit_unix" }
+accesskit_windows = { path = "/home/lazic/.local/share/zgx-personal/vendor/accesskit_windows" }
+
+[patch."https://github.com/zeronsh/zgx"]
+zgx = { path = "/home/lazic/.local/share/zgx-personal/crates/zgx" }
+zgx-3d = { path = "/home/lazic/.local/share/zgx-personal/crates/zgx-3d" }
+zgx-alacritty-terminal = { path = "/home/lazic/.local/share/zgx-personal/vendor/alacritty-terminal" }
+zgx-arboard = { path = "/home/lazic/.local/share/zgx-personal/vendor/arboard" }
+zgx-components = { path = "/home/lazic/.local/share/zgx-personal/crates/zgx-components" }
+zgx-cosmic-text = { path = "/home/lazic/.local/share/zgx-personal/vendor/cosmic-text" }
+zgx-desktop = { path = "/home/lazic/.local/share/zgx-personal/crates/zgx-desktop" }
+zgx-ghostty-sys = { path = "/home/lazic/.local/share/zgx-personal/crates/zgx-ghostty-sys" }
+zgx-gpu = { path = "/home/lazic/.local/share/zgx-personal/crates/zgx-gpu" }
+zgx-harfrust = { path = "/home/lazic/.local/share/zgx-personal/vendor/harfrust" }
+zgx-mlua = { path = "/home/lazic/.local/share/zgx-personal/vendor/mlua" }
+zgx-run = { path = "/home/lazic/.local/share/zgx-personal/crates/zgx-run" }
+zgx-script = { path = "/home/lazic/.local/share/zgx-personal/crates/zgx-script" }
+zgx-swash = { path = "/home/lazic/.local/share/zgx-personal/vendor/swash" }
+zgx-taffy = { path = "/home/lazic/.local/share/zgx-personal/vendor/taffy" }
+zgx-terminal = { path = "/home/lazic/.local/share/zgx-personal/crates/zgx-terminal" }
+zgx-text = { path = "/home/lazic/.local/share/zgx-personal/crates/zgx-text" }
+zgx-vte = { path = "/home/lazic/.local/share/zgx-personal/vendor/vte" }
+zgx-zune-jpeg = { path = "/home/lazic/.local/share/zgx-personal/vendor/zune-jpeg" }

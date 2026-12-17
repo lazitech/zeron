@@ -5,7 +5,7 @@ local route = require("@app/screens/shell/route")
 local fit = require("@app/screens/shell/fit")
 local boundary = require("@app/screens/shell/boundary")
 local locale = require("@ds/locale")
-local material = require("@ds/material")
+local photo_glass = require("@ds/photo_glass")
 
 local actions_width = ui.state("shell_titlebar_actions_w", 0)
 
@@ -152,8 +152,8 @@ return function(props: Props): Node
 		theme = function(): any
 			if not props.full_glass or not props.full_glass() then return nil end
 			return {
-				["zeron.island.tint"] = if material.see_through() then "$zeron.composer.tint" else "$zeron.composer.solid",
-				["zeron.island.blur"] = if material.see_through() then "$zeron.wallpaper.blur" else 0,
+				["zeron.island.tint"] = if photo_glass.allowed() then "$zeron.composer.tint" else "$zeron.composer.solid",
+				["zeron.island.blur"] = if photo_glass.allowed() then "$zeron.wallpaper.blur" else 0,
 			}
 		end,
 		ds.TitleBar {

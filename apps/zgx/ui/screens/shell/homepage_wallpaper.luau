@@ -1,7 +1,7 @@
 -- One photograph behind the entire shell. Chrome occupies disjoint rectangles:
 -- the title strip spans the window; the sidebar starts below that strip.
 local ds = require("@ds")
-local material = require("@ds/material")
+local photo_glass = require("@ds/photo_glass")
 local appearance = require("@app/screens/shell/appearance")
 local route = require("@app/screens/shell/route")
 local view = require("@app/screens/shell/view")
@@ -16,11 +16,13 @@ end
 
 local function surface(props: any): Node
 	props.pointer_events = "none"
+	-- Over the photograph the glass blurs the app's own pixels, so it stays
+	-- frosted even when the window's see-through material is off.
 	props.bg = function(): string
-		return if material.see_through() then "$zeron.composer.tint" else "$zeron.composer.solid"
+		return if photo_glass.allowed() then "$zeron.composer.tint" else "$zeron.composer.solid"
 	end
 	props.backdrop_blur = function(): any
-		return if material.see_through() then "$zeron.wallpaper.blur" else 0
+		return if photo_glass.allowed() then "$zeron.wallpaper.blur" else 0
 	end
 	props.border_color = "$zeron.composer.edge"
 	return ui.div(props)
