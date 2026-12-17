@@ -420,6 +420,13 @@
   the user chose after comparing, Noto Sans CJK SC (Source Han Sans), instead
   of the old Sarasa Gothic. Anything already set here stays. (HarmonyOS Sans
   SC, MiSans, OPPO Sans 3.0 and LXGW Neo XiHei were compared and removed.)
+- Personal sidebar order (activity view, `ui/ds/sidebar.luau`): Working
+  leads the list and starts open (only a fold the user makes is kept), then
+  Activity, then Asleep and Archived.
+- A new chat with no project offers `/` and `$` from the agent's user-level
+  commands and skills: the composer's target is `{ home = true, device }`,
+  and `src/completion.rs` then sends no place, so the engine lists from the
+  device's home (a projectless chat runs in a fresh scratch folder).
 - Personal locale choice: the rotating "working" words shown while an agent
   thinks (`ds.working.words.*`) stay English in `zh-Hans.json` (Thinking,
   Pondering, …); keep them English through upstream merges.
