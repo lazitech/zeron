@@ -144,12 +144,17 @@ struct Store {
     // Keep each process lease until exit so closing one document cannot race
     // another document opening the same cache directory.
     dirs: HashMap<PathBuf, Arc<CacheDir>>,
-    // Render requests still wanted by their page, as `<document>#<request>`.
-    pending: HashSet<String>,
 }
 fn store() -> &'static Mutex<Store> {
     static STORE: OnceLock<Mutex<Store>> = OnceLock::new();
     STORE.get_or_init(Default::default)
+}
+/// Render requests still wanted by their page, as `<document>#<request>`.
+/// Its own short-held lock: the script thread marks and cancels requests here
+/// and must never wait on the store, which workers hold during disk I/O.
+fn pending() -> &'static Mutex<HashSet<String>> {
+    static PENDING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    PENDING.get_or_init(Default::default)
 }
 
 pub async fn off_thread<T: Send + 'static>(
@@ -314,7 +319,7 @@ fn dimensions(ratio: f64, width: f64, scale: f64) -> Result<(u32, u32), String> 
 const CANCELLED: &str = "The PDF page is no longer shown.";
 
 fn cancel(id: &str, request: &str) {
-    store().lock().unwrap_or_else(|e| e.into_inner()).pending.remove(&format!("{id}#{request}"));
+    pending().lock().unwrap_or_else(|e| e.into_inner()).remove(&format!("{id}#{request}"));
 }
 
 /// A render request's "still wanted" mark, forgotten however the render ends.
@@ -323,7 +328,7 @@ impl Pending {
     fn mark(id: &str, request: Option<String>) -> Self {
         let key = request.filter(|r| !r.is_empty()).map(|r| format!("{id}#{r}"));
         if let Some(key) = &key {
-            store().lock().unwrap_or_else(|e| e.into_inner()).pending.insert(key.clone());
+            pending().lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone());
         }
         Self(key)
     }
@@ -331,7 +336,7 @@ impl Pending {
 impl Drop for Pending {
     fn drop(&mut self) {
         if let Some(key) = self.0.take() {
-            store().lock().unwrap_or_else(|e| e.into_inner()).pending.remove(&key);
+            pending().lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
         }
     }
 }
@@ -346,9 +351,13 @@ fn render(id: &str, page: usize, width: f64, scale: f64, pending: Pending) -> Re
             .ok_or("The PDF is no longer open. Open it again.")?
     };
     let wanted = || {
-        let state = store().lock().unwrap_or_else(|e| e.into_inner());
-        state.documents.get(id).is_some_and(|open| Arc::ptr_eq(open, &document))
-            && pending.0.as_ref().is_none_or(|key| state.pending.contains(key))
+        // Never hold both locks at once.
+        let still_asked = match &pending.0 {
+            Some(key) => self::pending().lock().unwrap_or_else(|e| e.into_inner()).contains(key),
+            None => true,
+        };
+        still_asked
+            && store().lock().unwrap_or_else(|e| e.into_inner()).documents.get(id).is_some_and(|open| Arc::ptr_eq(open, &document))
     };
     let pair = document
         .pages
@@ -452,12 +461,23 @@ mod tests {
     fn a_cancelled_request_is_forgotten_and_never_leaks() {
         {
             let _pending = Pending::mark("doc", Some("7".into()));
-            assert!(store().lock().unwrap().pending.contains("doc#7"), "marked as the call is made");
+            assert!(pending().lock().unwrap().contains("doc#7"), "marked as the call is made");
             cancel("doc", "7");
-            assert!(!store().lock().unwrap().pending.contains("doc#7"));
-            store().lock().unwrap().pending.insert("doc#7".into());
+            assert!(!pending().lock().unwrap().contains("doc#7"));
+            pending().lock().unwrap().insert("doc#7".into());
         }
-        assert!(!store().lock().unwrap().pending.contains("doc#7"), "the mark goes when the render ends");
+        assert!(!pending().lock().unwrap().contains("doc#7"), "the mark goes when the render ends");
+        // Marking and cancelling never wait on the store a worker may hold.
+        let held = store().lock().unwrap();
+        let marked = std::thread::spawn(|| {
+            let mark = Pending::mark("other", Some("1".into()));
+            cancel("other", "1");
+            drop(mark);
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(marked.is_finished(), "marking waited on the store lock");
+        drop(held);
+        marked.join().unwrap();
         assert!(Pending::mark("doc", None).0.is_none() && Pending::mark("doc", Some(String::new())).0.is_none());
     }
     #[test]
