@@ -2,6 +2,7 @@
 """Keep a runnable zgx package; discard build caches and Rust toolchains."""
 
 import argparse
+from collections import deque
 import contextlib
 import fcntl
 import importlib.util
@@ -77,11 +78,16 @@ def check_runtime(binary, deletions):
 
 
 def check_launcher(launcher, package, deletions):
-    if not launcher.exists():
-        return None
-    resolved = launcher.resolve()
-    if resolved != package / "zeron":
-        for deletion in deletions:
+    # Resolve components ourselves: Path.resolve() hides intermediate links
+    # and directories that cleanup may remove even when the final file stays.
+    pending = deque(launcher.parts[1:])
+    resolved = Path(launcher.anchor)
+    seen = set()
+    hops = 0
+    while pending:
+        part = pending.popleft()
+        resolved = resolved.parent if part == ".." else resolved / part
+        for deletion in deletions if resolved != package / "zeron" else ():
             require(
                 resolved != deletion and not resolved.is_relative_to(deletion),
                 f"Refusing cleanup: launcher {launcher} resolves to {resolved}, "
@@ -91,7 +97,16 @@ def check_launcher(launcher, package, deletions):
                 "that saved binary or the kept zgx package's zeron before retrying. "
                 "See docs/development/conda.md for the preserve/rollback steps.",
             )
-    return resolved
+        if resolved.is_symlink():
+            state = (resolved, tuple(pending))
+            require(state not in seen, f"Refusing cleanup: symlink loop in launcher {launcher} at {resolved}.")
+            seen.add(state)
+            hops += 1
+            require(hops <= 40, f"Refusing cleanup: launcher {launcher} exceeds 40 symlink hops.")
+            target = Path(os.readlink(resolved))
+            resolved = Path(target.anchor) if target.is_absolute() else resolved.parent
+            pending.extendleft(reversed(target.parts[1:] if target.is_absolute() else target.parts))
+    return resolved if resolved.exists() else None
 
 
 @contextlib.contextmanager

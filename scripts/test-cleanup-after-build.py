@@ -192,6 +192,59 @@ class CleanupTests(unittest.TestCase):
         self.assertTrue(launcher.is_file())
         self.assertFalse(self.stage.exists())
 
+    def test_launcher_chain_through_deleted_path_is_refused_without_changes(self):
+        saved = self.home / "saved/zeron"
+        saved.parent.mkdir()
+        shutil.copy2(self.stage / "zeron", saved)
+        launcher = self.home / ".local/bin/zeron"
+        launcher.parent.mkdir(parents=True)
+        for target in (self.target, self.zgx_target):
+            # Both an executable link and a directory link can vanish while
+            # the final saved binary remains outside the deletion paths.
+            for directory_link in (False, True):
+                with self.subTest(target=target, directory_link=directory_link):
+                    intermediate = target / "old-launcher"
+                    intermediate.symlink_to(os.path.relpath(saved.parent if directory_link else saved,
+                                                            intermediate.parent),
+                                            target_is_directory=directory_link)
+                    launcher.symlink_to(intermediate / "zeron" if directory_link else intermediate)
+                    self.assertEqual(launcher.resolve(), saved)
+                    for arguments in ((), ("--dry-run",)):
+                        before = self.snapshot()
+                        result = self.run_clean(*arguments, expected=1)
+                        self.assertEqual(self.snapshot(), before)
+                        self.assertIn(str(intermediate), result.stderr)
+                        self.assertIn("Preserve the GPUI executable", result.stderr)
+                    launcher.unlink()
+                    intermediate.unlink()
+
+    def test_launcher_cannot_traverse_deleted_directory_with_dotdot(self):
+        launcher = self.root / "launcher"
+        launcher.symlink_to(self.target / "debug/deps/../../package" / self.stage.name / "zeron")
+        self.assertEqual(launcher.resolve(), self.stage / "zeron")
+        before = self.snapshot()
+        result = self.run_clean("--launcher", str(launcher), expected=1)
+        self.assertIn(str(self.target / "debug/deps"), result.stderr)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_launcher_symlink_loop_and_hop_limit_refuse_without_changes(self):
+        launcher = self.root / "launcher"
+        launcher.symlink_to("other-link")
+        other = self.root / "other-link"
+        other.symlink_to("launcher")
+        before = self.snapshot()
+        result = self.run_clean("--launcher", str(launcher), expected=1)
+        self.assertIn("symlink loop", result.stderr)
+        self.assertEqual(self.snapshot(), before)
+        other.unlink()
+        other.symlink_to("link-0")
+        for i in range(40):
+            (self.root / f"link-{i}").symlink_to(f"link-{i+1}" if i < 39 else self.stage / "zeron")
+        before = self.snapshot()
+        result = self.run_clean("--launcher", str(launcher), expected=1)
+        self.assertIn("40 symlink hops", result.stderr)
+        self.assertEqual(self.snapshot(), before)
+
     def test_custom_launcher_into_kept_stage_is_allowed(self):
         launcher = self.root / "custom-launcher"
         launcher.symlink_to(self.stage / "zeron")
