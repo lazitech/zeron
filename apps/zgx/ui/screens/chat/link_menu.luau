@@ -1,16 +1,8 @@
--- A chat's links' context menus where they aren't the web's (ds/markdown's
--- `link_menu`; ds/links makes the entries):
---   a chat mentioned   Open, Copy link (its Zeron link, `zeron://open/…`)
---   a file in its folder   Open, Reveal in Finder (the chat on this Mac),
---                          Copy path (its whole path, on the chat's device)
---   a file outside it      Copy path
--- Anything else that isn't a file (a `#section`, a link still arriving) has
--- none: the message's own menu shows.
---
---   transcript { open_link = open, link_menu = LinkMenu(open, function() return store.session:peek() end) }
+-- A chat's links' context menus where they aren't the web's (ds/markdown's `link_menu`; ds/links makes the entries): a chat mentioned   Open, Copy link (its Zeron
 
 local ds = require("@ds")
 local Links = require("@ds/links")
+local TranscriptLinks = require("@ds/transcript_links")
 local FileLinks = require("@app/screens/chat/file_links")
 local sessions = require("@account/sessions")
 local files = require("@app/screens/files/api")
@@ -39,7 +31,7 @@ return function(open: (target: string) -> (), session: () -> any?): (target: str
 			}
 		end
 		if Links.web(target) then
-			return nil
+			return TranscriptLinks.menu(target)
 		end
 		local s = session()
 		local cwd = if s then s.cwd else nil
@@ -48,22 +40,19 @@ return function(open: (target: string) -> (), session: () -> any?): (target: str
 			return {}
 		end
 		local path = r.path
-		if r.outside then
-			return Links.file { path = path }
-		end
 		local here = s ~= nil and (s.device == nil or s.device == sessions.now:peek().here)
 		return Links.file {
 			open = function()
 				open(target)
 			end,
-			reveal = if here and s and cwd
+			reveal = if here and s and cwd and not r.outside
 				then function()
 					files.reveal({ chat = s.id, device = s.device, root = cwd }, path):after(function() end, function()
-						ds.toast.show { title = ui.t("files.workspace.not_revealed", { name = base_name(path) }), tone = "danger" }
+						ds.toast.show { title = ui.t("files.workspace.not_revealed", { name = base_name(path), platform = ds.Locale.platform() }), tone = "danger" }
 					end)
 				end
 				else nil,
-			path = if cwd then `{(string.gsub(cwd, "/+$", ""))}/{path}` else path,
+			path = if cwd and not r.outside then `{(string.gsub(cwd, "/+$", ""))}/{path}` else path,
 		}
 	end
 end

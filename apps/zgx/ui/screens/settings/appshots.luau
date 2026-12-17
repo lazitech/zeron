@@ -1,9 +1,4 @@
--- Settings → Appshots: the shipping app's page (crates/ui settings/
--- appshots.rs), its rows and words: Appshots on or off, their sound, the
--- global shortcut (recorded here), where a capture lands, and the two
--- permissions, each with its state and the way to grant it. The host checks
--- the permissions (src/appshots); "Check again" asks it afresh after a trip
--- to System Settings.
+-- Settings → Appshots: the shipping app's page (crates/ui settings/ appshots.rs), its rows and words: Appshots on or off, their sound, the global shortcut (record
 
 local ds = require("@ds")
 local search = require("@app/screens/settings/search")
@@ -14,36 +9,37 @@ local M = {}
 M.ID = "appshots"
 M.TITLE = "Appshots"
 
-search.index(M.ID, ui.t("settings.appshots.title"), ui.t("settings.appshots.terms"), {
-	{ key = "enabled", title = ui.t("settings.appshots.enabled.label"), terms = ui.t("settings.appshots.enabled.terms") },
-	{ key = "sound", title = ui.t("settings.appshots.sound.label"), terms = ui.t("settings.appshots.sound.terms") },
-	{ key = "shortcut", title = ui.t("settings.appshots.shortcut.label"), terms = ui.t("settings.appshots.shortcut.terms") },
-	{ key = "destination", title = ui.t("settings.appshots.destination.label"), terms = ui.t("settings.appshots.destination.terms") },
-	{ key = "capture", title = ui.t("settings.appshots.capture.label"), terms = ui.t("settings.appshots.capture.terms") },
-	{ key = "text", title = ui.t("settings.appshots.text.label"), terms = ui.t("settings.appshots.text.terms") },
-})
+local function state(): any
+	return Appshots.state:get() or {}
+end
+
+local function shortcut_title(): Message
+	return ui.t(if state().linux_wayland == true then "settings.appshots.shortcut.preferred_label" else "settings.appshots.shortcut.label")
+end
+
+ui.effect(function()
+	search.index(M.ID, ui.t("settings.appshots.title"), ui.t("settings.appshots.terms"), {
+		{ key = "enabled", title = ui.t("settings.appshots.enabled.label"), terms = ui.t("settings.appshots.enabled.terms") },
+		{ key = "sound", title = ui.t("settings.appshots.sound.label"), terms = ui.t("settings.appshots.sound.terms") },
+		{ key = "shortcut", title = shortcut_title(), terms = ui.t("settings.appshots.shortcut.terms") },
+		{ key = "destination", title = ui.t("settings.appshots.destination.label"), terms = ui.t("settings.appshots.destination.terms") },
+		{ key = "capture", title = ui.t("settings.appshots.capture.label"), terms = ui.t("settings.appshots.capture.terms") },
+		{ key = "text", title = ui.t("settings.appshots.text.label"), terms = ui.t("settings.appshots.text.terms") },
+	})
+end)
 
 local function row(key: string, props: any): Node
 	return search.anchor(key, ds.Settings.Row(props))
 end
 
-local function state(): any
-	return Appshots.state:get() or {}
-end
-
--- A capability's badge: "Ready", or "Required" / "Set up".
 local function badge(ready: () -> boolean, missing: Message): Node
 	return ui.show(ready, ds.Badge { ui.t("settings.appshots.ready"), tone = "success" }, ds.Badge { missing, tone = "warning" })
 end
 
--- The shortcut, as its keys show it ("⌃⌥Space").
 local function shown(combo: string): string
 	return ui.shortcut_text(combo)
 end
 
--- A combination from a key pressed, or nil (as the shipping app takes them:
--- a letter, a digit, Space, Tab, Enter, an arrow, Home/End/Page, F1–F20,
--- with Control, Option or Command held).
 local NAMED: { [string]: string } = {
 	[" "] = "space",
 	Tab = "tab",
@@ -67,7 +63,6 @@ local function combo_of(e: KeyEvent): string?
 		key = if n >= 1 and n <= 20 then string.lower(e.key) else nil
 	end
 	if not key and e.code then
-		-- (The physical key, so ⌥ doesn't turn a letter into a symbol.)
 		local letter = string.match(e.code, "^Key(%a)$") or string.match(e.code, "^Digit(%d)$")
 		key = if letter then string.lower(letter) else nil
 	end
@@ -94,9 +89,6 @@ local function combo_of(e: KeyEvent): string?
 	return table.concat(parts, "+")
 end
 
--- The shortcut's recorder: its keys; pressed, it listens for a new
--- combination (the shortcut let go meanwhile, so pressing it doesn't
--- capture); Escape puts it back as it was.
 local Recorder = ui.component(function(_: {}): Node
 	local listening = ui.use_state(false)
 	local function stop()
@@ -141,7 +133,6 @@ local Recorder = ui.component(function(_: {}): Node
 	} :: any
 end)
 
--- A permission's button: asks first, then opens System Settings at it.
 local function grant(which: string, first: Message): Node
 	local asked = ui.use_state(false)
 	return ds.Button {
@@ -158,7 +149,6 @@ local function grant(which: string, first: Message): Node
 end
 
 M.view = ui.component(function(_: {}): Node
-	-- (Read afresh as the page opens.)
 	ui.on_mount(Appshots.refresh)
 	local function capture_ready(): boolean
 		return state().capture == "ready"
@@ -186,7 +176,9 @@ M.view = ui.component(function(_: {}): Node
 					control = ds.Switch { value = Appshots.sound, label = ui.t("settings.appshots.sound.label") },
 				}),
 				row("shortcut", {
-					label = ui.t("settings.appshots.shortcut.label"),
+					label = function(): string
+						return shortcut_title():get()
+					end,
 					description = function(): string
 						return if shortcut_ready()
 							then ui.t("settings.appshots.shortcut.ready"):get()
@@ -209,7 +201,6 @@ M.view = ui.component(function(_: {}): Node
 						value = Appshots.destination,
 						name = ui.t("settings.appshots.destination.label"),
 						w = 148,
-						-- (Read in the locale shown: they follow it.)
 						options = function(): { any }
 							return {
 								{ value = "automatic", label = ui.t("settings.appshots.destination.automatic"):get() },

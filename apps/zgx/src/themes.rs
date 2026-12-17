@@ -1,26 +1,3 @@
-//! Themes in the window: the colours Zeron wears, chosen apart from the
-//! template it runs (docs/themes.md). What a theme is, where each kind comes
-//! from and how the choice is kept are the shared catalogue's
-//! (`zeron_theme::catalog`), which the engine's theme tools use too: this is
-//! the window's side of it, handing the list to the scripts and doing what
-//! the Themes page asks.
-//!
-//! ```text
-//! shared  themes.library   { state, list = { Palette… }, entries = { Entry… }, chosen = { light?, dark? }, warning? }
-//!         Entry            { id, name, source = "builtin" | "template" | "imported", variants = { id… },
-//!                            template? (its id), status? = { ok, message? } }
-//! call    themes.import    path → { entry, variants = { id… }, skipped = { "name: why"… } }, or its error
-//! invoke  themes.remove    entry id (a slot it fills is let go)
-//! call    themes.rename    { id, name }
-//! call    themes.choose    { light?, dark? }: each slot named takes that theme's id, or "" to let it go
-//! ```
-//!
-//! An agent's theme tools write the same files through the engine, which
-//! says so (`WatchThemes`): the list is read again, and a theme worn as it
-//! changes restyles the window in place. The templates' own themes come
-//! from the templates' bridge as they change (`set_templates`), read with
-//! its cache.
-
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -35,8 +12,6 @@ use zgx_script::{ScriptHost, Shared, Value};
 use crate::auth::text;
 use crate::plugins::json_value;
 
-/// `work` on a thread of its own, its result once done (none if it panicked):
-/// compiling a theme reads and parses files.
 async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let (tell, mut heard) = zgx::task::latest::<T>();
     std::thread::spawn(move || {
@@ -50,15 +25,11 @@ fn data_dir() -> Option<PathBuf> {
 }
 
 thread_local! {
-    /// The main window's library, once installed.
     static LIBRARY: RefCell<Option<Rc<Shared>>> = const { RefCell::new(None) };
-    /// The templates' own themes, as their bridge last told them.
     static TEMPLATES: RefCell<Vec<TemplateTheme>> = const { RefCell::new(Vec::new()) };
-    /// The engine's word that its theme tools changed something.
     static WATCH: RefCell<Option<crate::engine::rpc::Watch>> = const { RefCell::new(None) };
 }
 
-/// The library as the scripts see it, read again from disk.
 fn publish() {
     let Some(shared) = LIBRARY.with(|l| l.borrow().clone()) else { return };
     let Some(dir) = data_dir() else { return };
@@ -70,8 +41,6 @@ fn publish() {
     shared.set(json_value(&described));
 }
 
-/// The templates' own themes now (the templates' bridge, as they change):
-/// listed again where they changed.
 pub fn set_templates(themes: Vec<TemplateTheme>) {
     let changed = TEMPLATES.with(|t| {
         let mut t = t.borrow_mut();
@@ -92,8 +61,6 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     let shared = Rc::new(host.shared("themes.library", Value::record([("state", Value::from("loading"))])));
     LIBRARY.with(|l| *l.borrow_mut() = Some(shared));
     publish();
-    // Each connection to the engine: told when its tools change a theme (and
-    // read again at once, for what changed while there was none).
     crate::engine::get().on_connect(|rpc| {
         let watch = rpc.watch("WatchThemes", json!({}), |_| publish());
         WATCH.with(|w| *w.borrow_mut() = Some(watch));
@@ -140,7 +107,6 @@ mod tests {
     use zeron_theme::ThemeVariant;
     use zeron_theme::catalog::{Builtin, Palette, builtin, import, legibility, remove, rename};
 
-    /// A variant's palette, as the window is handed it.
     fn palette(v: &ThemeVariant, entry: &str) -> Json {
         let kind = if v.appearance.is_dark() { "dark" } else { "light" };
         Palette::of(v).to_json(Some((&v.id, &v.name, kind, entry)))
@@ -170,7 +136,6 @@ mod tests {
         let p = described["list"].as_array().unwrap().iter().find(|p| p["entry"] == imported.entry).unwrap();
         assert_eq!(p["kind"], "dark", "type: dark");
         assert_eq!(p["name"], "Harbor Night");
-        // The editor's own colours, as the shipping app maps them.
         assert_eq!(p["background"], "#14181f");
         assert_eq!(p["text"], "#d8dee9");
         assert_eq!(p["syntax"].as_array().unwrap().len(), 12);
@@ -187,6 +152,32 @@ mod tests {
         let described = describe(&library(&dir), &[], &Choice::default(), None);
         let p = described["list"].as_array().unwrap().iter().find(|p| p["entry"] == imported.entry).unwrap();
         assert_eq!(p["kind"], "light");
+    }
+
+    #[test]
+    fn lunar_graphite_is_listed_for_both_schemes_with_its_authored_palette() {
+        let dir = data("lunar-choice");
+        let choice = catalog::choose(&dir, &json!({ "dark": "lunar-graphite-dark", "light": "lunar-graphite-light" })).unwrap();
+        assert_eq!(chosen(&dir), choice);
+        let described = describe(&CustomThemeLibrary::default(), &[], &choice, None);
+        assert_eq!(described["chosen"]["dark"], "lunar-graphite-dark");
+        assert_eq!(described["chosen"]["light"], "lunar-graphite-light");
+        let entry = described["entries"].as_array().unwrap().iter().find(|e| e["id"] == "lunar-graphite").unwrap();
+        assert_eq!(entry["source"], "builtin");
+        for (kind, background, text, accent) in [
+            ("dark", "#232527", "#f2f2ee", "#a4c9be"),
+            ("light", "#eff0ed", "#111813", "#326f60"),
+        ] {
+            let id = format!("lunar-graphite-{kind}");
+            assert!(entry["variants"].as_array().unwrap().iter().any(|v| v.as_str() == Some(id.as_str())));
+            let p = described["list"].as_array().unwrap().iter().find(|p| p["id"] == id).unwrap();
+            assert_eq!(p["kind"], kind);
+            assert_eq!(p["background"], background);
+            assert_eq!(p["text"], text);
+            assert_eq!(p["accent"], accent);
+            assert_eq!(p["syntax"].as_array().unwrap().len(), 12);
+            assert_eq!(p["ansi"].as_array().unwrap().len(), 16);
+        }
     }
 
     #[test]
@@ -231,15 +222,9 @@ mod tests {
         assert!(library(&dir).entries.is_empty());
     }
 
-    // -- Each theme worn (ui/theme_check_fixture.luau) ---------------------
-
     use zeron_theme::Color;
     use zgx_script::testing::TestApp;
 
-    /// The roles every theme sets (surfaces and glass, text, hairlines,
-    /// accent, focus, selection, code and Markdown, diffs, git, statuses, the
-    /// composer and the sidebar's rows), on top of whatever else the mapping
-    /// writes.
     const ROLES: &[&str] = &[
         "zeron.window", "background", "glass.tint", "popover.bg", "surface.sunken", "surface.base", "surface.raised", "surface.overlay",
         "text.primary", "text.secondary", "text.tertiary", "text.disabled", "border", "border.subtle", "border.strong", "zeron.edge",
@@ -254,13 +239,11 @@ mod tests {
         "zeron.status.failed", "zeron.tone.accent.ink", "zeron.tone.danger.ink", "zeron.tone.success.ink", "zeron.tone.warning.ink",
         "zeron.tone.info.ink", "zeron.visual.series.teal",
     ];
-    /// Code's and Markdown's roles (zeron.syntax.*): all of them.
     const SYNTAX_ROLES: &[&str] = &[
         "text", "keyword", "string", "escape", "regex", "number", "constant", "comment", "function", "macro", "type", "variable",
         "property", "attribute", "label", "operator", "punctuation", "tag", "heading", "link", "url", "emphasis", "strong", "quote",
         "inserted", "deleted", "hunk", "meta",
     ];
-    /// Code's quieter roles, read at 3:1 as faint text is.
     const QUIET: &[&str] = &["comment", "url", "punctuation"];
 
     fn ui() -> PathBuf {
@@ -289,7 +272,6 @@ mod tests {
             crate::plugins::value_json(&self.app.host.shared("theme_check.report", Value::Nil).signal().with_untracked(Value::clone))
         }
 
-        /// `slots` (`{ light?, dark? }`, palettes) worn, `kind` showing.
         fn wear(&self, slots: &Json, kind: &str) -> Json {
             self.app.host.shared("theme_check.slots", Value::Nil).set(json_value(slots));
             self.app.host.shared("theme_check.kind", Value::Nil).set(Value::from(kind));
@@ -302,7 +284,6 @@ mod tests {
         text.parse().unwrap_or_else(|_| panic!("not a colour: {text}"))
     }
 
-    /// `#rrggbb` and `#rrggbbff` are one colour.
     fn same(a: &str, b: &str) -> bool {
         let norm = |s: &str| {
             let s = s.to_ascii_lowercase();
@@ -317,6 +298,52 @@ mod tests {
             out[if v.appearance.is_dark() { "dark" } else { "light" }] = palette(v, &theme.id);
         }
         out
+    }
+
+    #[test]
+    fn lunar_graphite_wears_its_surfaces_and_terminal_background() {
+        let rig = Rig::new();
+        let theme = find_builtin("lunar-graphite").unwrap();
+        let slots = slots_of(&theme);
+        for kind in ["light", "dark"] {
+            let report = rig.wear(&slots, kind);
+            for (role, field) in [
+                ("zeron.window", "background"),
+                ("text.primary", "text"),
+                ("accent", "accent"),
+                ("terminal.background", "terminal"),
+            ] {
+                assert!(same(report["resolved"][role].as_str().unwrap(), slots[kind][field].as_str().unwrap()), "{kind} {role}: {report}");
+            }
+        }
+    }
+
+    #[test]
+    fn terminal_inks_follow_the_terminal_instead_of_the_ui_scheme() {
+        let rig = Rig::new();
+        let theme = find_builtin("lunar-graphite").unwrap();
+        for (kind, background, terminal_dark) in [("dark", "#fafafa", false), ("light", "#101010", true)] {
+            let mut p = palette(theme.variant(kind == "dark").unwrap(), "lunar-graphite");
+            p["terminal"] = json!(background);
+            p["accent"] = p["text"].clone();
+            p["ansi"] = json!(vec![p["text"].as_str().unwrap(); 16]);
+            let report = rig.wear(&json!({ kind: p }), kind);
+            let colors = &report["resolved"];
+            let background = color(&colors["terminal.background"]);
+            assert!(color(&colors["terminal.foreground"]).contrast(background) >= 4.49, "{kind}: {report}");
+            assert!(color(&colors["terminal.cursor"]).contrast(background) >= 2.99, "{kind}: {report}");
+            assert!(color(&colors["terminal.cursor_text"]).contrast(color(&colors["terminal.cursor"])) >= 4.49, "{kind}: {report}");
+            assert!(color(&colors["terminal.selection_foreground"]).contrast(color(&colors["terminal.selection_background"])) >= 4.49, "{kind}: {report}");
+            assert!(color(&colors["text.primary"]).contrast(color(&colors["zeron.window"])) >= 4.49, "{kind}: {report}");
+            for n in 0..16 {
+                let dim = if terminal_dark { n == 0 || n == 8 } else { n == 7 || n == 15 };
+                assert!(color(&colors[format!("terminal.ansi.{n}")]).contrast(background) >= if dim { 2.99 } else { 4.49 }, "{kind} ANSI {n}: {report}");
+            }
+            let palette = Palette::from_json(&p, kind).unwrap();
+            let expected: std::collections::BTreeSet<_> = legibility(&palette, kind).iter().map(|f| format!("{} {} → {}", f.role, f.from, f.to)).collect();
+            let actual: std::collections::BTreeSet<_> = report["fixes"].as_array().unwrap().iter().map(|f| format!("{} {} → {}", f["role"].as_str().unwrap(), f["from"].as_str().unwrap(), f["to"].as_str().unwrap())).collect();
+            assert_eq!(actual, expected, "{kind}: catalog and renderer agree");
+        }
     }
 
     #[test]
@@ -335,8 +362,6 @@ mod tests {
                 worn += 1;
                 let resolved = &report["resolved"];
                 let written = report["written"].as_object().unwrap_or_else(|| panic!("{what}: nothing written: {report}"));
-                // Every role the mapping promises, and every one it wrote,
-                // resolved as written.
                 for role in ROLES.iter().map(|r| r.to_string()).chain(SYNTAX_ROLES.iter().map(|s| format!("zeron.syntax.{s}"))) {
                     if !written.contains_key(&role) {
                         failures.push(format!("{what}: {role} isn't set"));
@@ -352,13 +377,11 @@ mod tests {
                         failures.push(format!("{what}: {role} wrote {hex}, resolves {got}"));
                     }
                 }
-                // What follows the accent follows it.
                 let accent = color(&resolved["accent"]);
                 let ring = color(&resolved["focus.ring"]);
                 if (ring.r, ring.g, ring.b) != (accent.r, accent.g, accent.b) {
                     failures.push(format!("{what}: the focus ring isn't the accent's"));
                 }
-                // Legible: on the window and on a menu.
                 let window = color(&resolved["zeron.window"]);
                 let menu = color(&resolved["zeron.menu.solid"]);
                 let mut check = |role: &str, on: Color, min: f32| {
@@ -386,18 +409,16 @@ mod tests {
                 check("zeron.primary.text", color(&resolved["zeron.primary.bg"]), 4.5);
                 check("accent.text", accent, 3.0);
                 check("zeron.destructive.text", color(&resolved["zeron.destructive.bg"]), 3.0);
-                // The terminal: its text, and its sixteen ANSI colours on the
-                // window and a menu (the two of the background's own shade at
-                // 3:1, the rest as text). A light theme's white is never
-                // white on white.
-                for under in [window, menu] {
-                    check("terminal.foreground", under, 4.5);
-                    for n in 0..16 {
-                        let dim = if kind == "dark" { n == 0 || n == 8 } else { n == 7 || n == 15 };
-                        check(&format!("terminal.ansi.{n}"), under, if dim { 3.0 } else { 4.5 });
-                    }
+                let terminal = color(&resolved["terminal.background"]);
+                let terminal_dark = Color::WHITE.contrast(terminal) >= Color::BLACK.contrast(terminal);
+                check("terminal.foreground", terminal, 4.5);
+                check("terminal.cursor", terminal, 3.0);
+                check("terminal.cursor_text", color(&resolved["terminal.cursor"]), 4.5);
+                check("terminal.selection_foreground", color(&resolved["terminal.selection_background"]), 4.5);
+                for n in 0..16 {
+                    let dim = if terminal_dark { n == 0 || n == 8 } else { n == 7 || n == 15 };
+                    check(&format!("terminal.ansi.{n}"), terminal, if dim { 3.0 } else { 4.5 });
                 }
-                // What the window moved is what the engine's tools say it moves.
                 let said: std::collections::BTreeSet<String> = legibility(&Palette::of(v), kind).iter().map(|f| format!("{} {} → {}", f.role, f.from, f.to)).collect();
                 let moved: std::collections::BTreeSet<String> = report["fixes"].as_array().into_iter().flatten().map(|f| format!("{} {} → {}", f["role"].as_str().unwrap_or(""), f["from"].as_str().unwrap_or(""), f["to"].as_str().unwrap_or(""))).collect();
                 if said != moved {
@@ -410,7 +431,6 @@ mod tests {
         }
         let variants: usize = builtin().iter().filter(|b| b.id != "zeron").map(|b| b.variants.len()).sum();
         assert_eq!(worn, variants);
-        // What was moved from the source to stay legible (the deviations).
         eprintln!("{} inks moved to stay legible:\n{}", fixes.len(), fixes.join("\n"));
         if let Some(path) = std::env::var_os("ZGX_THEME_FIXES") {
             let _ = std::fs::write(path, fixes.join("\n"));
@@ -423,14 +443,12 @@ mod tests {
         let rig = Rig::new();
         let zeron = rig.wear(&json!({}), "dark");
         assert_eq!(zeron["names"], json!({ "dark": "theme-dark", "light": "theme-light" }), "the names never change");
-        // Gruvbox for light, Tokyo Night for dark: each scheme its own.
         let slots = json!({ "light": palette(find_builtin("gruvbox").unwrap().variant(false).unwrap(), "gruvbox"),
                             "dark": palette(find_builtin("tokyo-night").unwrap().variant(true).unwrap(), "tokyo-night") });
         let light = rig.wear(&slots, "light");
         assert!(same(light["resolved"]["zeron.window"].as_str().unwrap(), "#fbf1c7"), "{}", light["resolved"]["zeron.window"]);
         let dark = rig.wear(&slots, "dark");
         assert!(same(dark["resolved"]["zeron.window"].as_str().unwrap(), "#1a1b26"));
-        // One with only a dark theme: light is Zeron's, every role as it was.
         let dracula = rig.wear(&slots_of(&find_builtin("dracula").unwrap()), "light");
         assert_eq!(dracula["current"], "theme-light");
         let own_light = rig.wear(&json!({}), "light");
@@ -438,8 +456,6 @@ mod tests {
         assert_ne!(rig.wear(&slots_of(&find_builtin("dracula").unwrap()), "dark")["asked"], zeron["asked"]);
     }
 
-    /// The terminal's colours zgx gives a terminal shown in the window, as
-    /// hex (each `None` left the user's Ghostty colour).
     fn terminal_colors(rig: &Rig) -> (Option<String>, Vec<Option<String>>) {
         let colors = zgx::terminal::TerminalColors::of(rig.app.ui.theme().root());
         let hex = |c: Option<zgx::scene::Color>| c.map(|zgx::scene::Color(r, g, b, _)| format!("#{r:02x}{g:02x}{b:02x}"));
@@ -448,10 +464,6 @@ mod tests {
 
     #[test]
     fn zeron_s_own_themes_give_the_terminal_their_colours_dark_light_dark() {
-        // Nothing chosen: each scheme wears Zeron's own, and the terminal
-        // takes Zeron's palette's colours (the host's list), never the
-        // user's Ghostty ones: a light window's terminal text dark, its
-        // whites legible on white.
         let rig = Rig::new();
         let zeron = builtin().into_iter().find(|b| b.id == "zeron").expect("Zeron's own themes");
         let list: Vec<Json> = zeron.variants.iter().map(|v| palette(v, "zeron")).collect();
@@ -464,15 +476,15 @@ mod tests {
             let report = rig.wear(&json!({}), kind);
             assert_eq!(report["current"], format!("theme-{kind}"));
             let v = zeron.variant(kind == "dark").unwrap();
-            let window = v.colors.background;
+            let background = v.terminal.background;
             let (foreground, ansi) = terminal_colors(&rig);
             let foreground = foreground.unwrap_or_else(|| panic!("{kind}: no terminal text colour"));
             assert!(same(&foreground, &v.colors.text.to_string()), "{kind}: the terminal's text is the theme's: {foreground}");
             for (n, c) in ansi.iter().enumerate() {
                 let c = c.as_ref().unwrap_or_else(|| panic!("{kind}: terminal.ansi.{n} unset"));
                 let dim = if kind == "dark" { n == 0 || n == 8 } else { n == 7 || n == 15 };
-                let reads = color(&json!(c)).contrast(window);
-                assert!(reads >= if dim { 2.99 } else { 4.49 }, "{kind}: terminal.ansi.{n} {c} reads {reads:.2}:1 on {window}");
+                let reads = color(&json!(c)).contrast(background);
+                assert!(reads >= if dim { 2.99 } else { 4.49 }, "{kind}: terminal.ansi.{n} {c} reads {reads:.2}:1 on {background}");
             }
             seen.push(foreground);
         }
@@ -493,12 +505,6 @@ mod tests {
         }
     }
 
-    /// A field or a select on dark glass (Settings' search, its selects):
-    /// a light wash the glass shows through, as Zeron's settings select
-    /// (settings/widgets.rs `select_fill`, wash 0.06, 0.10 under the
-    /// pointer), lifting under the pointer: never the composer's
-    /// near-solid `input_glass_bg` (#343438b8 drew a grey box on blue
-    /// glass). Zeron's own and every palette. Light keeps its white.
     #[test]
     fn a_field_on_dark_glass_is_a_wash_the_glass_shows_through() {
         let rig = Rig::new();

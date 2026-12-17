@@ -1,24 +1,12 @@
--- A new chat's picture of your own, as the shipping app's "New thread
--- background" (crates/ui settings.rs, settings/appearance.rs): one image,
--- chosen, replaced, adjusted or removed. The host keeps a copy of it
--- (`wallpaper.keep`), so the original can move or go; replacing or
--- removing it lets that copy go (`wallpaper.forget`).
---
---   wallpaper.choose()       asks for a picture, keeps it, and shows it
---   wallpaper.remove()       no picture (a new chat opens on nothing)
---   wallpaper.missing()      whether the kept copy has gone
---   wallpaper.adjusting      the Adjust dialog's state (open, its draft)
---   wallpaper.problem_text() what went wrong, in the locale shown ("" nothing)
---   wallpaper.EffectSelect(state)  Zeron's effects, as a select
+-- A new chat's picture of your own, as the shipping app's "New thread background" (crates/ui settings.rs, settings/appearance.rs): one image, chosen, replaced, ad
 
 local ds = require("@ds")
 local appearance = require("@app/screens/shell/appearance")
 local host = require("@app/screens/settings/host")
+local preview = require("@app/screens/settings/wallpaper_preview")
 
 local M = {}
 
--- Zeron's effects as a select (Appearance's over your picture, and on a
--- plugin's settings page over its wallpaper).
 function M.EffectSelect(value: State<string>): Node
 	return ds.Select {
 		value = value,
@@ -34,22 +22,21 @@ function M.EffectSelect(value: State<string>): Node
 	}
 end
 
--- What went wrong ("" nothing: else its message's key).
 M.problem = ui.state("wallpaper_problem", "")
 function M.problem_text(): string
 	local key = M.problem:get()
 	return if key ~= "" then ui.t(key):get() else ""
 end
 
--- Whether the picture kept has gone (its file removed by hand).
 function M.missing(): boolean
-	local image = appearance.image:get()
-	if image == nil then
-		return false
+	return preview.missing()
+end
+
+function M.forget_unused(path: string)
+	local current = appearance.image:peek()
+	if not current or current.path ~= path then
+		host.invoke("wallpaper.forget", { path = path })
 	end
-	-- (Its header read: nothing there, or not a picture.)
-	local ok, w = pcall(ui.image_size, image.path)
-	return not ok or w == nil
 end
 
 function M.choose()
@@ -61,17 +48,23 @@ function M.choose()
 		if not f then
 			return
 		end
+		local request = appearance.begin_choice()
 		host.call("wallpaper.keep", { path = f.path }):after(function(kept: any)
+			if request ~= appearance.revision:peek() then
+				M.forget_unused(kept.path)
+				return
+			end
 			local was = appearance.image:peek()
 			ui.batch(function()
 				M.problem:set("")
-				appearance.image:set({ path = kept.path, name = kept.name, w = kept.w, h = kept.h, x = 0.5, y = 0.5, zoom = 1 })
+				appearance.image:set({ path = kept.path, name = kept.name, source = f.path, w = kept.w, h = kept.h, x = 0.5, y = 0.5, zoom = 1 })
 				appearance.choose("image")
 			end)
 			if was and was.path ~= kept.path then
 				host.invoke("wallpaper.forget", { path = was.path })
 			end
 		end, function(err: any)
+			if request ~= appearance.revision:peek() then return end
 			local word = if type(err) == "table" then err.message else nil
 			M.problem:set(if word == "invalid" then "settings.appearance.wallpaper.unsupported" else "settings.appearance.wallpaper.couldnt_keep")
 		end)
@@ -79,6 +72,7 @@ function M.choose()
 end
 
 function M.remove()
+	appearance.begin_choice()
 	local was = appearance.image:peek()
 	ui.batch(function()
 		M.problem:set("")
@@ -92,8 +86,6 @@ function M.remove()
 	end
 end
 
--- The Adjust dialog: open, and where the picture stands while it's moved
--- (kept only on Done).
 M.adjusting = ui.state("wallpaper_adjusting", false)
 M.draft = ui.state("wallpaper_adjust_draft", { x = 0.5, y = 0.5, zoom = 1 })
 
@@ -109,6 +101,7 @@ function M.adjust()
 end
 
 function M.keep_adjustment()
+	appearance.begin_choice()
 	local image = appearance.image:peek()
 	if image then
 		local d = M.draft:peek()

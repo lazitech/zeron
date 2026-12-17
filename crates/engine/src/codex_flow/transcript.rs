@@ -71,6 +71,9 @@ fn tool(
         output_truncated: false,
         output_lines: None,
         review: None,
+        chats: Vec::new(),
+        privacy_suppressed: false,
+        execution_key: None,
     }
 }
 
@@ -398,6 +401,10 @@ pub fn transcript(
     }
     Ok(CodexFlowTranscriptFrame {
         entries,
+        worktree: record["worktree"]
+            .as_str()
+            .filter(|p| !p.is_empty())
+            .map(str::to_owned),
         live: card.phase.is_active(),
     })
 }
@@ -449,6 +456,18 @@ mod tests {
         fs::write(dir.join("record.json"), json!({"id":"leap-year","status":"done","role":"sol","attempts":2,"created":"2026-11-22T09:18:36+00:00","card_review":{"status":"needs_changes","report":report,"test_commands":[{"command":"test it","exit_code":1}]}}).to_string()).unwrap();
         let frame = transcript(&roots, key, "leap-year").unwrap();
         assert!(!frame.live);
+        assert_eq!(frame.worktree, None);
+        let mut record: Value =
+            serde_json::from_str(&fs::read_to_string(dir.join("record.json")).unwrap()).unwrap();
+        record["worktree"] = json!("/work/card");
+        fs::write(dir.join("record.json"), record.to_string()).unwrap();
+        assert_eq!(
+            transcript(&roots, key, "leap-year")
+                .unwrap()
+                .worktree
+                .as_deref(),
+            Some("/work/card")
+        );
         assert_eq!(frame.entries.len(), 5);
         // The UI decodes the wire frame into the same entry type its
         // subagent tabs render; nothing may be lost or rejected on the way.

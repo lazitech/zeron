@@ -1,17 +1,7 @@
--- Settings → Themes and Settings → Appearance, mounted on their own with
--- themes made up here (no host in a test): the pages
--- tests/themes_in_place.test.luau drives. What src/themes.rs would publish
--- is set here (`themes.library`: a few of Zeron's built-in themes, a
--- template's own, and what you import), and what the pages ask of it is
--- stubbed to change this data as the host does (its Rust tests run the real
--- thing). Settings' route picks the page: Themes, or Appearance for any
--- other.
-
 ui.theme.strict("warn")
 local ds = require("@ds")
 ds.setup()
 local palettes = require("@ds/palettes")
--- (No window chrome to restyle in a test host: the scheme is the theme's.)
 local actions = require("@app/screens/onboarding/actions");
 (actions :: any).apply_scheme = function(mode: string)
 	ui.theme.follow_system(false)
@@ -32,7 +22,6 @@ local function publish()
 	palettes.library():set({ state = "ready", list = table.clone(model.list), entries = table.clone(model.entries), chosen = table.clone(model.chosen) })
 end
 
--- Two templates: the default in use, and Ledger, which brings a dark theme.
 templates.now:set({
 	state = "ready",
 	active = "zeron",
@@ -42,7 +31,6 @@ templates.now:set({
 	},
 } :: any)
 
--- A promise settled at once, as a host's does later.
 local function settled(ok: boolean, value: any): any
 	return {
 		after = function(_self: any, done: (any) -> (), failed: ((any) -> ())?)
@@ -53,6 +41,13 @@ local function settled(ok: boolean, value: any): any
 			end
 		end,
 	}
+end
+
+local settings_host = require("@app/screens/settings/host") :: any
+local settings_call = settings_host.call
+settings_host.call = function(name: string, arg: any?): any
+	if name == "wallpaper.library" then return settled(true, { folder = "", entries = {} }) end
+	return settings_call(name, arg)
 end
 
 local said = ui.state("calls", "")
@@ -127,9 +122,6 @@ end }
 ui.command { id = "drop_harbor", title = "Drop Harbor Night on the page", run = function()
 	page.dropped({ { path = "/Downloads/Harbor Night.json", name = "Harbor Night.json", size = 1012, type = "application/json" } })
 end }
--- What an agent's theme tools do while the window runs: the files change,
--- the engine says so (WatchThemes), and the host publishes the list again.
--- Here: Harbor Night's window turned plum, and a theme made, "Ink".
 ui.command { id = "agent_edits", title = "Change the themes from outside", run = function()
 	for _, p in model.list do
 		if p.id == data.HARBOR.id then
@@ -145,11 +137,18 @@ end }
 ui.command { id = "themes", title = "Open Themes", run = function()
 	route.settings("themes")
 end }
+ui.command { id = "lunar_graphite", title = "Add Lunar Graphite", run = function()
+	for _, kind in { "light", "dark" } do
+		local p = table.clone(if kind == "light" then data.BUILTIN[1] else data.BUILTIN[2])
+		p.id, p.name, p.entry = `lunar-graphite-{kind}`, `Lunar Graphite {if kind == "light" then "Light" else "Dark"}`, "lunar-graphite"
+		table.insert(model.list, p)
+	end
+	table.insert(model.entries, { id = "lunar-graphite", name = "Lunar Graphite", source = "builtin", variants = { "lunar-graphite-light", "lunar-graphite-dark" } })
+	publish()
+end }
 ui.command { id = "appearance", title = "Open Appearance", run = function()
 	route.settings("appearance")
 end }
--- What the window wears now: the theme showing, its window colour, and the
--- palette each scheme wears with Ledger's own theme as the template's.
 ui.command { id = "read", title = "Read what's worn", run = function()
 	local slots = palettes.slots(data.LEDGER_FILE :: any)
 	worn:set(`{ui.theme.current:peek()} {ui.theme.get("zeron.window")}`)

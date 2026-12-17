@@ -75,7 +75,7 @@
       "name_taken_file": "此文件夹中已有名为“{name}”的文件",
       "into_itself": "文件夹不能移入自身",
       "open_new_tab": "在新标签页中打开",
-      "reveal": "在访达中显示",
+      "reveal": "在{platform, select, linux {文件管理器} windows {资源管理器} other {访达}}中显示",
       "new_file": "新建文件…",
       "new_folder": "新建文件夹…",
       "add_to_chat": "添加到对话",
@@ -241,7 +241,7 @@
       "fit": "适合窗口",
       "actual_size": "实际大小",
       "copy_path": "拷贝路径",
-      "reveal": "在访达中显示",
+      "reveal": "在{platform, select, linux {文件管理器} windows {资源管理器} other {访达}}中显示",
       "open_in_editor": "在编辑器中打开",
       "find": "查找",
       "deleted_on_disk": "已从磁盘删除",
@@ -271,7 +271,8 @@
         "body": "其中还没有内容。"
       },
       "lines": "{n, plural, other {# 行}}",
-      "toggle_fit": "连按两下以切换适合窗口"
+      "toggle_fit": "连按两下以切换适合窗口",
+      "loading_pdf": "正在加载 PDF…"
     },
     "dropdown": {
       "placeholder": "选择…",
@@ -562,7 +563,7 @@
       "image_copied": "已拷贝图像",
       "copy_failed": "无法拷贝图像",
       "path_copied": "已拷贝路径",
-      "reveal_failed": "无法在访达中显示",
+      "reveal_failed": "无法在{platform, select, linux {文件管理器} windows {资源管理器} other {访达}}中显示",
       "image": "图像",
       "image_named": "图像 {name}",
       "previous": "上一张图像",
@@ -574,7 +575,7 @@
       "copy_image": "拷贝图像",
       "copy_image_menu": "拷贝图像",
       "copy_path": "拷贝路径",
-      "show_in_finder": "在访达中显示",
+      "show_in_finder": "在{platform, select, linux {文件管理器} windows {资源管理器} other {访达}}中显示",
       "not_shown_named": "无法显示 {name}",
       "not_shown": "无法显示图片",
       "gone": "文件已不存在。",
@@ -669,7 +670,15 @@
         "capacity": "容量 {n} tokens",
         "waiting": "正在等待上下文用量",
         "unreported": "此智能体尚未报告上下文用量"
-      }
+      },
+      "session": {
+        "total": "会话 Token",
+        "input": "输入 Token",
+        "output": "输出 Token",
+        "cache": "缓存命中率"
+      },
+      "send_answer": "发送回答",
+      "codex_question": "Codex 提问"
     },
     "markdown": {
       "fit_content": "适合内容",
@@ -763,7 +772,23 @@
       "new_reply": "新回复",
       "display_failed": "无法显示此内容",
       "image_failed": "无法显示这张图片",
-      "visual_failed": "无法显示这个可视化"
+      "visual_failed": "无法显示这个可视化",
+      "delegated": {
+        "stopped": "已停止",
+        "open_chat": "打开 {title}",
+        "delegating": "{n, plural, other {正在委派给 # 个子代理}}",
+        "delegated": "{n, plural, other {已委派给 # 个子代理}}",
+        "starting": "{n, plural, other {正在启动 # 个对话}}",
+        "started": "{n, plural, other {已启动 # 个对话}}",
+        "messaging": "{n, plural, other {正在向 # 个对话发送消息}}",
+        "messaged": "{n, plural, other {已向 # 个对话发送消息}}",
+        "running": "{n, plural, other {# 个运行中}}",
+        "need_you": "{n, plural, other {# 个需要你处理}}",
+        "needs_approval": "需要批准",
+        "asks": "有问题",
+        "failed": "失败",
+        "untitled": "子代理"
+      }
     },
     "user_message": {
       "open_named": "打开 {name}",
@@ -785,7 +810,7 @@
       "copy_image": "拷贝图片",
       "copy_image_menu": "拷贝图片",
       "copy_path": "拷贝路径",
-      "show_in_finder": "在访达中显示",
+      "show_in_finder": "在{platform, select, linux {文件管理器} windows {资源管理器} other {访达}}中显示",
       "open": "打开",
       "actions": "图片操作"
     },
@@ -936,6 +961,7 @@
       "use_reset": "使用一次重置",
       "connect": "连接 {name} 账户",
       "add_account": "添加账户",
+      "how_it_signs_in": "在 Cloud 上如何登录",
       "signing_in_to": "正在登录 {name}",
       "signing_in_hint": "等待你在浏览器中完成操作。切换账户前不会更改任何内容。",
       "signing_in": "正在登录",
@@ -999,13 +1025,13 @@
       "add_named_account": "添加 {name} 账户",
       "add_api_key": "添加 API 密钥",
       "key_offline": "Zeron 引擎没有响应——请稍后再试。",
-      "key_remote": "API 密钥需在运行 {name} 的电脑上添加。",
       "key_failed": "无法添加该密钥——请重试。",
       "key_title": "添加 API 密钥",
       "key_provider": "提供方",
       "key_body": "{agent} 会用这个密钥调用 {name} 的模型。",
       "key_field": "API 密钥",
-      "key_kept": "保存在这台 Mac 上 {agent} 的设置中。",
+      "key_base_url": "Base URL（可选）",
+      "key_kept": "保存在此电脑上 {agent} 的设置中。",
       "key_name_label": "名称",
       "key_name_placeholder": "工作、个人…",
       "rename": "重命名",
@@ -1067,7 +1093,7 @@
       "copy_link": "拷贝链接",
       "copy_address": "拷贝地址",
       "copy_path": "拷贝路径",
-      "reveal": "在访达中显示",
+      "reveal": "在{platform, select, linux {文件管理器} windows {资源管理器} other {访达}}中显示",
       "copied_link": "已拷贝链接",
       "link_not_ready": "此聊天的链接尚未就绪"
     },
@@ -1134,6 +1160,43 @@
         "attachments": "没有与“{q}”匹配的附件"
       },
       "placeholder": "搜索文件、对话和附件"
+    },
+    "codex_workers": {
+      "heading": "Codex 工作人员",
+      "running": "{n} 个运行中",
+      "passed": "{n} 个已通过",
+      "attention": "{n} 个待检查",
+      "unavailable": "此设备上的状态不可用",
+      "open": "打开 Codex 工作人员 {title}",
+      "expand": "展开 {n} 个已通过的 Codex 工作人员",
+      "collapse": "收起 {n} 个已通过的 Codex 工作人员",
+      "attempt": "第 {n} 次尝试",
+      "tests": "测试 {status}",
+      "review": "审查 {status}",
+      "findings": "审查：{n, plural, other {# 个发现}}",
+      "phase": {
+        "working": "工作中",
+        "reviewing": "审查中",
+        "pending": "正在启动",
+        "passed": "已通过",
+        "noChanges": "无更改",
+        "needsChanges": "需要更改",
+        "testsFailed": "测试失败",
+        "testsUnverified": "测试未验证",
+        "partial": "部分完成",
+        "blocked": "受阻",
+        "error": "错误",
+        "interrupted": "已中断"
+      },
+      "result_status": {
+        "passed": "已通过",
+        "failed": "失败",
+        "needs_changes": "需要更改",
+        "tests_failed": "失败",
+        "tests_unverified": "未验证",
+        "running": "运行中",
+        "skipped": "已跳过"
+      }
     }
   },
   "settings": {
@@ -1177,6 +1240,12 @@
         "label": "将对话保留在此设备上",
         "description": "保持登录，但此设备的对话、对话列表和项目不会同步到 Zeron 的服务器。你的其他设备看不到它们，此设备也看不到其他设备的。切换时 Zeron 会重启其引擎。",
         "terms": "同步 本地 离线 隐私 服务器 云端 上传 对话 记录 设备 sync synced local only offline private privacy server cloud upload chats transcripts devices"
+      },
+      "error_reporting": {
+        "label": "发送崩溃和错误报告",
+        "description": "自动向 Zeron 发送脱敏后的崩溃和错误报告以帮助修复问题。适用于此应用及其引擎，未登录时也会生效。",
+        "env": "已由 ZERON_DISABLE_ERROR_REPORTING 禁用。",
+        "terms": "崩溃 错误 报告 遥测 诊断 隐私 日志 crash error reports telemetry diagnostics privacy bug logging"
       },
       "links_in": {
         "external": "默认浏览器。",
@@ -1259,9 +1328,11 @@
         "light": "浅色主题",
         "dark": "深色主题",
         "one": "主题",
-        "terms": "主题 配色 颜色 调色板 vscode",
+        "terms": "主题 配色 颜色 调色板 月球 石墨 theme colors palette Lunar Graphite vscode",
         "more": "全部主题",
-        "more_description": "浏览所有主题，或从 VS Code 导入。"
+        "more_description": "浏览所有主题，或从 VS Code 导入。",
+        "lunar_graphite": "Lunar Graphite",
+        "lunar_terms": "Lunar Graphite palette theme 月球 石墨 调色板 主题"
       },
       "accent": {
         "label": "强调色",
@@ -1378,6 +1449,34 @@
           "label": "扫描线",
           "description": "添加明显的水平显示扫描线纹理。"
         }
+      },
+      "library": {
+        "folder": "壁纸文件夹",
+        "choose_folder": "选择文件夹",
+        "refresh": "刷新",
+        "title": "壁纸图库",
+        "empty": "此文件夹中没有支持的图片。",
+        "loading": "正在加载壁纸…",
+        "failed": "无法加载壁纸文件夹。",
+        "source": "来源",
+        "choose": "选择 {title}",
+        "selected": "已选择",
+        "terms": "壁纸 文件夹 图库 壁纸图库 图片 月球 wallpaper folder gallery images photos lunar moon",
+        "folder_terms": "wallpaper folder choose 壁纸 文件夹 壁纸文件夹 选择",
+        "refresh_terms": "wallpaper gallery refresh rescan 壁纸 图库 刷新"
+      },
+      "earth": {
+        "label": "ASCII Earth",
+        "description": "使用真实陆地与卫星云图的缓慢旋转地球。",
+        "live": "实时云图更新",
+        "live_description": "每三小时刷新全球云图，离线时保留最新图像。",
+        "terms": "ASCII Earth 地球 云图 卫星 NASA EUMETSAT 实时 背景",
+        "offline": "内置卫星快照，离线也能立即显示。",
+        "bundled_retrieved": "内置快照获取时间：{time}",
+        "retrieved": "云图获取时间：{time}",
+        "unavailable": "{source} · 暂时无法更新，保留当前图像",
+        "cache_error": "{source} · 已显示实时图像，但无法保存离线缓存",
+        "attribution": "NASA / Live Cloud Maps · 包含经修改的 EUMETSAT 数据（Contains modified EUMETSAT data）"
       }
     },
     "notifications": {
@@ -1489,23 +1588,24 @@
       "check_again": "再次检查",
       "enabled": {
         "label": "截取 Appshots",
-        "terms": "截图 窗口 screenshot window",
+        "terms": "截图 窗口 capture appshots screenshot window",
         "description": "截取的内容会设为待提交，供查看，绝不会自动发送。"
       },
       "sound": {
         "label": "截取声音",
-        "terms": "提示音 chime",
+        "terms": "提示音 截取声音 capture sound chime",
         "description": "Appshot 准备就绪时播放声音。"
       },
       "shortcut": {
         "label": "全局快捷键",
-        "terms": "快捷键 按键 hotkey keys",
+        "preferred_label": "首选快捷键",
+        "terms": "快捷键 全局快捷键 按键 global shortcut hotkey keys",
         "ready": "其他应用处于前台时也可使用此快捷键。",
         "unavailable": "此快捷键不可用。请选择其他组合键。"
       },
       "destination": {
         "label": "目标位置",
-        "terms": "会话 输入框 session composer",
+        "terms": "会话 输入框 目标位置 destination session composer",
         "last_description": "使用已打开的会话，或返回上次用于 Appshot 的会话。",
         "new_description": "在新会话的输入框中将截取内容设为待提交，保留现有草稿。",
         "automatic_description": "使用已打开的会话；没有打开的会话时使用新会话输入框。",
@@ -1515,20 +1615,20 @@
       },
       "capture": {
         "label": "窗口截取",
-        "terms": "屏幕录制 权限 screen recording permission",
+        "terms": "屏幕录制 窗口截取 权限 window capture screen recording permission",
         "description": "屏幕录制允许 Zeron 截取最前方的窗口。macOS 可能要求重新启动一次。",
         "allow": "允许截取窗口"
       },
       "text": {
         "label": "应用文本",
-        "terms": "辅助功能 权限 accessibility permission",
+        "terms": "辅助功能 应用文本 权限 application text accessibility permission",
         "description": "辅助功能可添加可见及屏幕外的应用文本。不启用也可以截图。",
         "allow": "启用文本截取"
       }
     },
     "providers": {
       "title": "提供方",
-      "terms": "提供方 智能体 命令行 安装 启用 停用 账户 登录 harnesses agents cli claude code codex cursor devin grok hermes pi opencode antigravity muse install enable disable accounts sign in login",
+      "terms": "提供方 智能体 命令行 安装 启用 停用 账户 登录 harnesses agents cli claude code codex cursor devin grok hermes pi opencode antigravity muse omp oh my pi install enable disable accounts sign in login",
       "agent_settings": "智能体设置",
       "agents": {
         "label": "你的智能体",
@@ -1538,6 +1638,11 @@
         "label": "原生子智能体",
         "terms": "子智能体 委派 侧边对话 任务 创建 subagent delegate side chats tasks spawn",
         "description": "关闭时，通过侧边对话委派任务。"
+      },
+      "code_mode": {
+        "label": "代码模式",
+        "terms": "代码模式 脚本 工具调用 编程 code mode javascript script tool calls programmatic",
+        "description": "在一轮中以代码方式执行多步工具调用。"
       },
       "update_policy": {
         "label": "更新策略",
@@ -1571,6 +1676,7 @@
         "off_note": "不检查新版本。"
       },
       "dialog_body": "位于 {device}。更改立即生效。",
+      "dialog_body_cloud": "适用于所有云端对话，无论由哪台机器运行。更改立即生效。",
       "done": "完成",
       "updates": "更新",
       "description": "设备上的编码智能体及其登录账户。",
@@ -1667,15 +1773,14 @@
       },
       "couldnt_switch": "无法切换账户",
       "cloud": "云端",
-      "cloud_keys": {
-        "title": "API 密钥",
-        "section_description": "云端也可以使用 API 密钥，而不必登录。在此保存的密钥会成为该代理在每台云端机器上使用的账户，从下一轮开始生效。",
-        "anthropic": "Anthropic API 密钥",
-        "openai": "OpenAI API 密钥",
-        "description": "用于云端的 {agent}。保存在 Zeron 的密钥库中，不会存放在这台电脑上。",
-        "placeholder": "粘贴密钥",
-        "save": "保存",
-        "saved": "云端的 {agent} 现在使用此密钥"
+      "cloud_key_kept": "保存在 Zeron 的保管库中供 Cloud 使用，绝不存放在此电脑上。每台 Cloud 机器从下一轮起，在未使用登录的地方使用它。",
+      "that_device": "那台设备",
+      "remote_key_kept": "保存在 {device} 上 {agent} 的设置中。它通过你的设备连接发送过去，只保存在那台电脑上。",
+      "zeron_mcp_only": {
+        "label": "仅使用 Zeron 的 MCP 服务器",
+        "description": "隐藏 {name} 自带的 MCP 服务器和连接器，让它只使用「设置 → MCP」中的服务器，避免重复和多余的 token。",
+        "unavailable": "{name} 无法隐藏自带的 MCP 服务器，会与 Zeron 的一起使用。",
+        "terms": "mcp 服务器 连接器 内置 重复 token chatgpt 应用 claude.ai 自带 隐藏"
       }
     },
     "devices": {
@@ -1717,7 +1822,7 @@
     "projects": {
       "title": "项目",
       "description": "你的会话所在的文件夹，按设备列出。",
-      "terms": "项目 文件夹 仓库 重命名 移除 删除 访达 projects folders repositories repos rename remove delete forget finder 图标 表情 颜色 icon emoji color picture",
+      "terms": "项目 文件夹 仓库 重命名 移除 删除 访达 文件管理器 资源管理器 projects folders repositories repos rename remove delete forget finder file manager explorer 图标 表情 颜色 icon emoji color picture",
       "yours": {
         "label": "你的项目",
         "terms": "文件夹 路径 设备 会话 folders paths devices sessions"
@@ -1743,7 +1848,7 @@
       "icon_of": "更改{name}的图标",
       "change_icon": "更改图标…",
       "change_icon_tip": "更改图标",
-      "show": "在访达中显示",
+      "show": "在{platform, select, linux {文件管理器} windows {资源管理器} other {访达}}中显示",
       "remove": "移除…",
       "remove_title": "移除“{name}”？",
       "remove_sessions": "{n, plural, other {它的 # 个会话将在所有设备上被永久删除。}}",
@@ -1840,7 +1945,7 @@
       },
       "updates": {
         "label": "检查更新",
-        "terms": "更新 升级 最新 发布 下载 安装 update upgrade newest release download install"
+        "terms": "更新 检查更新 升级 最新 发布 下载 安装 check for updates update upgrade newest release download install"
       },
       "release_notes": {
         "label": "版本说明",
@@ -1871,6 +1976,8 @@
         "updated_running": "引擎正在运行新版本。",
         "updated_starting": "引擎正在以新版本重新启动。",
         "unmanaged": "从 Zeron App 更新",
+        "source_build": "源码构建版本",
+        "source_build_line": "请手动更新此版本。",
         "unmanaged_line": "此电脑的引擎随 Zeron App 安装，由该 App 更新：打开 Zeron 并选择“检查更新”。",
         "check_again": "再次检查",
         "couldnt_check": "无法检查更新",
@@ -1906,7 +2013,7 @@
       },
       "beta": {
         "label": "获取测试版更新",
-        "terms": "测试版 抢先 渠道 稳定版 beta stable",
+        "terms": "测试版 抢先 渠道 稳定版 get beta updates beta early test channel stable preview next",
         "on": "正在获取测试版更新。关闭即可回到稳定版。",
         "off": "抢先试用下一版 Zeron。需要 macOS {version} 或更高版本。",
         "off_any": "抢先试用下一版 Zeron。"
@@ -2360,7 +2467,7 @@
     },
     "voice": {
       "title": "语音",
-      "terms": "语音 听写 麦克风 模型 parakeet speech dictation microphone",
+      "terms": "语音 听写 麦克风 模型 speech dictation microphone model parakeet cohere",
       "description": "对着输入框说话。转写在本设备上完成,音频不会被保存或发送。",
       "couldnt": "语音无法完成此操作",
       "microphone": "麦克风",
@@ -2369,17 +2476,211 @@
       "dictation": {
         "label": "听写",
         "description": "按住麦克风说话,松开即可。发送前可以编辑文字。",
-        "needs_download": "开启后将下载 {total} MB 的语音模型。",
-        "downloading": "正在下载 · {done} / {total} MB。关闭以取消。"
+        "needs_download": "开启后将下载 {total} 的语音模型。"
       },
       "shortcut": {
         "label": "快捷键",
         "description": "按住说话,松开转写。"
       },
+      "keep": {
+        "label": "保持模型就绪",
+        "description": "就绪时，{name} 占用 {memory} 内存。释放后，会在你开始说话时重新加载。",
+        "instant": "立即释放",
+        "s15": "15 秒",
+        "m1": "1 分钟",
+        "m5": "5 分钟",
+        "m15": "15 分钟",
+        "h1": "1 小时",
+        "always": "始终"
+      },
       "model": {
-        "label": "语音模型",
-        "description": "Parakeet v3 · {total} MB",
+        "title": "语音模型",
+        "about": "{size} · {n} 种语言",
+        "unsupported": "这台电脑的处理器无法运行语音模型（需要 AVX2）。",
+        "downloading": "正在下载 · {done} / {total}",
+        "about_slow": "{size} · {n} 种语言 · 在这台电脑上较慢",
+        "mb": "{n} MB",
+        "gb": "{n} GB",
+        "download": "下载",
+        "use": "使用",
+        "in_use": "使用中",
         "remove": "移除"
+      }
+    },
+    "mcp": {
+      "title": "MCP",
+      "terms": "mcp 服务器 模型上下文协议 工具 连接器 集成 oauth 保险库 linear notion sentry stripe vercel",
+      "description_synced": "你的智能体可在每个对话、任何提供方中使用这些工具。登录信息通过 Zeron Vault 同步到你的设备和 Cloud。",
+      "description_local": "你的智能体可在每个对话、任何提供方中使用这些工具。仅保存在此设备上；登录 Zeron 即可同步到你的其他设备。",
+      "servers": {
+        "title": "你的服务器",
+        "terms": "已连接 服务器 账号 登录 退出 启用 停用 工作 个人"
+      },
+      "add": {
+        "title": "添加服务器",
+        "terms": "添加 连接 自定义 服务器 网址 命令 常用",
+        "connect": "连接",
+        "custom": "自定义服务器",
+        "custom_description": "任意 MCP 服务器，通过网址或此电脑上的命令。"
+      },
+      "row": {
+        "waiting": "正在等待登录…",
+        "signin": "未登录",
+        "expired": "已退出登录。请重新登录后使用。",
+        "client": "需要 OAuth 应用才能登录",
+        "this_device": "{line} · 仅限此设备",
+        "command": "运行 {command}",
+        "sign_in": "登录",
+        "needs_attention": "需要处理",
+        "connected": "已连接",
+        "off_short": "已关闭",
+        "unnamed": "未命名账号",
+        "your_account": "你的账号",
+        "agent_name_tip": "你的智能体对此账号使用的名称",
+        "account_actions": "{name} 操作",
+        "server_actions": "{name} 操作",
+        "where_accounts": "{where} · {n} 个账号",
+        "add_account": "添加账号"
+      },
+      "connect": {
+        "title": "连接 {name}",
+        "waiting_title": "登录 {name}",
+        "waiting_body": "请在浏览器中完成 {name} 的登录。连接成功后此窗口会自动关闭。",
+        "waiting_hint": "正在等待浏览器…",
+        "waiting_label": "正在等待登录",
+        "waiting_button": "等待中…",
+        "error_title": "无法连接 {name}",
+        "error_body": "此次登录未保存任何内容。",
+        "try_again": "重试",
+        "continue": "在浏览器中继续",
+        "connect": "连接",
+        "synced": "通过 Zeron Vault 同步到你的设备",
+        "local": "保存在此设备上"
+      },
+      "client": {
+        "body": "{name} 只允许已注册的应用登录。请在你的 {name} 工作区中创建一个应用，允许此重定向网址，然后粘贴该应用的客户端 ID 和密钥。",
+        "redirect": "重定向网址",
+        "copy": "复制",
+        "id": "客户端 ID",
+        "secret": "客户端密钥",
+        "how": "如何创建应用"
+      },
+      "key": {
+        "body": "粘贴 {name} 提供的 API 密钥。它会被加密保存，且不会再次显示。",
+        "label": "API 密钥"
+      },
+      "error": {
+        "generic": "登录时出现问题。",
+        "client": "此服务器需要你自己的 OAuth 应用才能登录。",
+        "timed_out": "登录超时。准备好后请重试。",
+        "browser": "无法打开浏览器。",
+        "port": "另一个登录仍在使用重定向端口。请完成或取消后重试。",
+        "offline": "无法连接到 Zeron。请检查网络后重试。",
+        "detail": "无法连接：{detail}"
+      },
+      "form": {
+        "add_title": "自定义服务器",
+        "add_body": "通过网址连接任意 MCP 服务器，或在此电脑上运行一个。",
+        "name": "名称",
+        "name_placeholder": "我的服务器",
+        "kind": "服务器类型",
+        "kind_remote": "远程网址",
+        "kind_local": "本地命令",
+        "url": "网址",
+        "auth": "登录方式",
+        "auth_oauth": "OAuth（在浏览器中登录）",
+        "auth_bearer": "API 密钥或令牌",
+        "auth_headers": "自定义请求头",
+        "auth_none": "无",
+        "token": "API 密钥或令牌",
+        "token_kept": "留空则保留已保存的值。",
+        "headers": "请求头",
+        "headers_hint": "每行一个，格式为 名称: 值。",
+        "headers_kept": "已保存：{keys}。输入的请求头将替换它们。",
+        "own_client": "使用你自己的 OAuth 应用",
+        "own_client_hint": "适用于不能自行注册应用的服务器。请在应用设置中允许此重定向网址。",
+        "scopes": "权限范围",
+        "scopes_placeholder": "服务器默认值",
+        "command": "命令",
+        "args": "参数",
+        "env": "环境变量",
+        "env_kept": "已保存：{keys}。输入的变量将替换它们。",
+        "local_note": "本地命令仅在此电脑上运行，不会同步。",
+        "sync": "同步到你的设备",
+        "sync_description": "将此服务器及其登录信息保存在 Zeron Vault 中，供你的其他设备和 Cloud 使用。",
+        "save": "保存",
+        "add": "添加服务器",
+        "error_name": "请为服务器命名。",
+        "error_url": "请输入以 https:// 开头的网址。",
+        "error_command": "请输入要运行的命令。",
+        "error_token": "请粘贴 API 密钥或令牌。",
+        "error_header_line": "“{line}”不是请求头。请写成 名称: 值。",
+        "error_env_line": "“{line}”不是变量。请写成 NAME=值。"
+      },
+      "remove": {
+        "title": "移除 {name}？",
+        "body": "它的登录信息将从 Zeron Vault 和此设备中删除。你可以随时重新连接。",
+        "body_all": "将从 Zeron Vault 和此设备中移除全部 {n} 个账号及其登录信息。你可以随时重新连接。"
+      },
+      "toast": {
+        "added": "已添加 {name}",
+        "saved": "已保存 {name}",
+        "connected": "已连接 {name}",
+        "removed": "已移除 {name}",
+        "signed_out": "已退出 {name}",
+        "couldnt_add": "无法添加 {name}",
+        "couldnt_remove": "无法移除 {name}",
+        "couldnt_switch": "无法更改 {name}"
+      },
+      "account": {
+        "full_name": "{name} · {account}",
+        "title": "添加另一个 {name} 账号",
+        "body": "在浏览器中用另一个账号登录。你的智能体可以使用所有账号，每个账号都有自己的名称。",
+        "new_key": "新账号的 API 密钥或令牌",
+        "switch_hint": "请用另一个账号登录。如果浏览器直接以第一个账号登录，请在 {name} 的页面上切换账号。",
+        "error_taken": "你已有一个名为“{account}”的 {name} 账号。",
+        "add": "添加账号",
+        "name": "账号名称",
+        "name_placeholder": "个人、工作…",
+        "name_optional": "可选。你可以随时重命名。",
+        "agents_see_one": "你的智能体将以 {agent} 看到它。"
+      },
+      "menu": {
+        "rename": "重命名…",
+        "sign_in_again": "重新登录",
+        "sign_out": "退出登录",
+        "remove_account": "移除账号",
+        "edit": "编辑服务器…",
+        "remove_server": "移除 {name}"
+      },
+      "rename": {
+        "title": "重命名账号",
+        "body": "为此 {name} 账号命名，方便你和智能体区分。",
+        "save": "保存",
+        "unnamed_hint": "留空时，你的智能体会用编号区分它。"
+      },
+      "requests": {
+        "title": "等待你处理",
+        "description": "智能体请求更改你的 MCP 服务器。在你允许之前不会有任何更改。",
+        "terms": "请求 智能体 允许 拒绝 等待",
+        "add": "添加 {name}",
+        "remove": "移除 {name}",
+        "enable": "开启 {name}",
+        "disable": "关闭 {name}",
+        "from_chat": "{agent} 在“{chat}”中请求",
+        "an_agent": "一个智能体",
+        "from_agent": "一个智能体请求",
+        "because": "{who}：“{reason}”",
+        "runs": "在此电脑上运行 {command}",
+        "decline": "拒绝",
+        "allow": "允许",
+        "done": "已完成：{name}",
+        "couldnt": "无法完成：{name}",
+        "notice_body": "在你允许之前不会有任何更改。",
+        "notice_add": "一个智能体请求添加 {name}",
+        "notice_remove": "一个智能体请求移除 {name}",
+        "notice_enable": "一个智能体请求开启 {name}",
+        "notice_disable": "一个智能体请求关闭 {name}"
       }
     }
   },
@@ -2455,6 +2756,7 @@
         "unpin": "取消置顶",
         "move_to": "移至",
         "archive_working": "请先停止：智能体仍在运行",
+        "archive_working_some": "{n, plural, other {请先停止：其中 # 个仍在运行}}",
         "delete": "删除…",
         "rename": "重命名…",
         "remove": "移除…",
@@ -2524,11 +2826,13 @@
       "session": {
         "new_session": "新建会话",
         "will_delete": "“{title}”将被永久删除。此操作无法撤销。",
+        "will_delete_some": "{n, plural, other {# 个会话}}将被永久删除。此操作无法撤销。",
         "will_delete_with": "{will}{also}",
-        "also_deletes_side": "{n, plural, other {它的 # 个侧边对话也会一并删除。}}",
-        "also_deletes_subagents": "{n, plural, other {它的 # 个子智能体也会一并删除。}}",
-        "also_deletes_both": "它的 {subagents, plural, other {# 个子智能体}}和 {sides, plural, other {# 个侧边对话}}也会一并删除。",
+        "also_deletes_side": "{n, plural, other {{of, plural, =1 {它的} other {它们的}} # 个侧边对话也会一并删除。}}",
+        "also_deletes_subagents": "{n, plural, other {{of, plural, =1 {它的} other {它们的}} # 个子智能体也会一并删除。}}",
+        "also_deletes_both": "{of, plural, =1 {它的} other {它们的}} {subagents, plural, other {# 个子智能体}}和 {sides, plural, other {# 个侧边对话}}也会一并删除。",
         "delete_title": "删除会话？",
+        "delete_title_some": "{n, plural, other {删除 # 个会话？}}",
         "couldnt_delete": "无法删除“{title}”",
         "rename_title": "重命名会话",
         "name": "名称",
@@ -2761,7 +3065,11 @@
       },
       "stop_waiting": "停止等待",
       "stop_waiting_failed": "无法停止等待",
-      "wake_failed": "无法唤醒此会话"
+      "wake_failed": "无法唤醒此会话",
+      "waiting_more": "{first} 等另外 {n} 个",
+      "waiting_on_chat": "另一个对话",
+      "stop_delegated": "停止子代理",
+      "stop_delegated_failed": "无法停止子代理"
     }
   },
   "onboarding": {
@@ -2914,6 +3222,7 @@
       "side_chat": "侧边对话",
       "placeholder": "询问侧边对话…",
       "didnt_send": "消息未发送",
+      "file_too_large": "文件太大，无法上传（最大 24 MB）。",
       "couldnt_fork": "无法分叉此对话",
       "forking": "正在分叉…",
       "retry": "重试"
@@ -3001,6 +3310,7 @@
       "edit_conflict": "队列中的消息已更改：你的编辑未保存",
       "edit_not_saved": "你的编辑未保存",
       "didnt_send": "消息未发送",
+      "file_too_large": "文件太大，无法上传（最大 24 MB）。",
       "didnt_remove": "无法移除这条消息",
       "starting_cloud": "正在启动 Cloud 设备…",
       "starting": "正在开始对话…",
@@ -3011,6 +3321,7 @@
       "couldnt_stop_task": "无法停止该进程",
       "commands_or_skills": "命令或技能",
       "drop_to_mention": "松开以提及",
+      "cross_device_file": "无法跨设备拖放文件。请先在此设备上打开该文件。",
       "mention_sections": {
         "files": "文件",
         "chats": "对话",
@@ -3031,6 +3342,8 @@
       "hold": "按住听写",
       "hold_hint": "说话时请按住麦克风或快捷键。",
       "no_speech": "未识别到语音。草稿未更改。",
+      "late": "仍在转写",
+      "late_body": "文字转写完成后会插入草稿。按 Esc 停止。",
       "transcribing": "正在转写…",
       "starting": "正在启动…"
     },
@@ -3125,6 +3438,29 @@
       "setup_summary": "已设置 Cloud 机器",
       "woke_summary": "已唤醒 Cloud 机器",
       "unreachable": "已中断——无法连接到{host}"
+    },
+    "delegates": {
+      "allow": "允许一次",
+      "deny": "拒绝",
+      "answer": "在其对话中回答",
+      "other": "其他",
+      "failed": "无法回复该子代理",
+      "stop_failed": "无法停止该子代理"
+    },
+    "goal": {
+      "title": "目标",
+      "active": "进行中",
+      "paused": "已暂停",
+      "completed": "已完成",
+      "blocked": "受阻",
+      "budget_reached": "已达到预算",
+      "usage_limited": "已达到使用限额",
+      "tokens_used": "已用 Token",
+      "time_used": "已用时间",
+      "token_budget": "Token 预算",
+      "pause": "暂停",
+      "resume": "继续",
+      "refresh": "刷新"
     }
   },
   "panel": {
@@ -3268,7 +3604,7 @@
         "saved": "已保存",
         "failed": "无法下载",
         "failed_why": "无法下载：{why}",
-        "show": "在访达中显示",
+        "show": "在{platform, select, linux {文件管理器} windows {资源管理器} other {访达}}中显示",
         "dismiss": "关闭 {name}",
         "saving": "正在保存…"
       },
@@ -3381,8 +3717,21 @@
       "not_made": "无法创建 {name}",
       "cant_delete": "无法在此删除文件",
       "not_deleted": "无法删除 {name}",
-      "not_revealed": "无法在访达中显示 {name}",
+      "not_revealed": "无法在{platform, select, linux {文件管理器} windows {资源管理器} other {访达}}中显示 {name}",
       "not_opened": "无法打开 {name}"
+    },
+    "pdf": {
+      "loading_page": "正在加载页面…",
+      "too_complex": "此 PDF 过大或过于复杂，无法预览。",
+      "invalid": "此 PDF 已损坏或不受支持。",
+      "encrypted": "无法预览加密或受密码保护的 PDF。",
+      "too_large": "PDF 超过 32 MiB 预览上限",
+      "timeout": "PDF 预览超时。",
+      "transfer_timeout": "PDF 传输超时，请重新打开。",
+      "start_failed": "无法启动 PDF 渲染器。",
+      "dimensions": "不支持此 PDF 的页面尺寸。",
+      "renderer_stopped": "PDF 渲染器意外停止。",
+      "unsupported": "工作区设备不支持 PDF 预览，请更新该设备上的 Zeron。"
     }
   },
   "engine": {
@@ -3568,6 +3917,9 @@
         },
         "windows": {
           "title": "打开自己的窗口"
+        },
+        "scene3d": {
+          "title": "绘制 3D 场景"
         },
         "tools": {
           "title": "为你的智能体提供工具"
@@ -3957,5 +4309,65 @@
       "imported_toast": "{count, plural, one {已导入主题} other {已导入 # 个主题}}",
       "imported_body": "它在“你的”中。"
     }
+  },
+  "statistics": {
+    "title": "统计",
+    "refresh": "刷新",
+    "loading": "正在汇总本机统计数据…",
+    "failed": "无法加载统计数据",
+    "empty": "还没有可统计的会话",
+    "empty_body": "扫描本机 Agent 历史和 Zeron 会话后，统计会显示在这里。",
+    "total_tokens": "Token 总计",
+    "today_tokens": "今天 Token",
+    "interactions": "交互轮数",
+    "active_days": "活跃天数",
+    "token_note": "Token 为模型处理量：输入（含缓存读取与写入）+ 输出。",
+    "claude_note": "总计含 Claude Code 官方历史汇总；按日期和项目的用量仍来自会话日志。",
+    "partial": "部分本机来源未能完整统计。",
+    "parse_failures": "{n} 个会话未能读取按日期统计的 Token 事件。总计仍包含这些会话；每日和每周用量可能不完整。",
+    "local_note": "统计仅保留在本机，不会在设备间同步。",
+    "recent": "最近 7 天",
+    "comparison": "{recent} · 对比 {previous}",
+    "previous": "前 7 天 {n} · {change}",
+    "week_tokens": "本周 Token",
+    "monday": "周一至今",
+    "no_dated": "暂无可按日期统计的用量",
+    "no_dates": "暂无日期",
+    "no_activity": "无活动",
+    "new": "新增",
+    "heatmap": "活动热力图",
+    "heatmap_description": "颜色深浅表示当天 Token 消耗",
+    "less": "少",
+    "more": "多",
+    "current_streak": "当前连续 {n} 天",
+    "longest_streak": "最长连续 {n} 天",
+    "busiest": "最忙的一天 {day}",
+    "heat_tokens": "Token 消耗 {tokens}",
+    "heat_unknown": "Token 消耗暂无日期明细",
+    "heat_tip": "{day} · {tokens} · {n} 轮交互",
+    "day_label": "{weekday} {date}",
+    "month_label": "{m, select, 1 {1月} 2 {2月} 3 {3月} 4 {4月} 5 {5月} 6 {6月} 7 {7月} 8 {8月} 9 {9月} 10 {10月} 11 {11月} 12 {12月} other {}}",
+    "weekday": "{d, select, 1 {周一} 2 {周二} 3 {周三} 4 {周四} 5 {周五} 6 {周六} 7 {周日} other {}}",
+    "weekday_short": "{d, select, 1 {一} 2 {二} 3 {三} 4 {四} 5 {五} 6 {六} 7 {日} other {}}",
+    "trend": "时间变化",
+    "leader": "本周最多：{agent}",
+    "other": "其他",
+    "trend_empty": "周起始 {day} · 暂无交互轮数",
+    "trend_tip": "周起始 {day} · {n} 轮交互\n{breakdown}",
+    "trend_detail": "{agent} {n}",
+    "distribution": "按时间分布",
+    "hours": "小时",
+    "weekdays": "星期",
+    "months": "月份",
+    "hour": "{hour} 时",
+    "peak": "峰值在 {label}，共 {n} 轮交互",
+    "no_interactions": "暂无交互轮数记录",
+    "bucket_tip": "{label} · {n} 轮交互",
+    "agents": "Agents",
+    "projects": "Projects",
+    "models": "Models",
+    "tokens": "Token",
+    "no_records": "暂无可显示的记录",
+    "search_terms": "statistics usage tokens heatmap 统计 用量 消耗 热力图"
   }
 }

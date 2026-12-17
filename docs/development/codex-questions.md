@@ -56,6 +56,33 @@ Native structured questions retain their existing response protocol,
 multi-select, paging and automatic advancement. The fallback intentionally
 misses unusual wording instead of turning every assistant list into a form.
 
+The zgx implementation lives in `apps/zgx/src/text_choice.rs` (the retained
+recogniser and its tests), `src/codex_questions.rs` (transcript adapter), and
+`ui/screens/chat/choice_questions.luau` (panel lifetime and follow-up delivery).
+The host publishes `session.choice` separately from native `session.ask`, keeps
+async metadata when transcript rows are folded, and validates `question_request`
+against the current question before sending a `Run`. A current async answer can
+bypass the running-turn queue; stale answers are rejected.
+
+The default zgx panel has a separate custom-answer editor. The ordinary draft,
+inline atoms and staged cargo remain in their original composer states. Native
+questions continue using their existing editor and response protocol. Follow-up
+questions use the shared panel's **Send answer** control; dismissing one only
+retires its local question identity.
+
+For zgx verification, run the host gate and the `Codex choices` UI tests from
+`apps/zgx` (with the development environment and English locale described in its
+README):
+
+```sh
+cargo test --locked --bin zeron-zgx text_choice
+cargo test --locked --bin zeron-zgx codex_questions
+cargo test --locked --bin zeron-zgx choice_input_tests
+~/.local/share/zgx-cli/bin/zgx test ui "Codex choices"
+```
+
+The retained GPUI implementation's verification and fixture reference follows:
+
 Verification:
 
 ```sh
