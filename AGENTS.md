@@ -418,9 +418,8 @@
   (`installed:` ones), the sizes (interface 16-based pixels scaled to this
   app's 13-based sizes, rounded down: 18 becomes 14), and the interface font
   the user chose after comparing, Noto Sans CJK SC (Source Han Sans), instead
-  of the old Sarasa Gothic. Anything already set here stays. HarmonyOS Sans
-  SC, MiSans, OPPO Sans 3.0 and LXGW Neo XiHei were installed under
-  `~/.local/share/fonts` for that comparison (`~/Documents/zeron-fonts/`).
+  of the old Sarasa Gothic. Anything already set here stays. (HarmonyOS Sans
+  SC, MiSans, OPPO Sans 3.0 and LXGW Neo XiHei were compared and removed.)
 - Personal locale choice: the rotating "working" words shown while an agent
   thinks (`ds.working.words.*`) stay English in `zh-Hans.json` (Thinking,
   Pondering, …); keep them English through upstream merges.
