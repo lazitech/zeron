@@ -316,7 +316,7 @@ fn dimensions(ratio: f64, width: f64, scale: f64) -> Result<(u32, u32), String> 
     Ok((w, h))
 }
 
-const CANCELLED: &str = "The PDF page is no longer shown.";
+use crate::pdf::CANCELLED;
 
 fn cancel(id: &str, request: &str) {
     pending().lock().unwrap_or_else(|e| e.into_inner()).remove(&format!("{id}#{request}"));
@@ -379,7 +379,7 @@ fn render(id: &str, page: usize, width: f64, scale: f64, pending: Pending) -> Re
         let Some(_permit) = Permit::acquire_while(&wanted) else {
             return Err(CANCELLED.into());
         };
-        document.worker.render(page, w, h)?
+        document.worker.render_while(page, w, h, &wanted)?
     };
     let file = document.dir.path.join(format!("{key}.png"));
     let mut encoded = Vec::new();

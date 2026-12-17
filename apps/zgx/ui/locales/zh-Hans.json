@@ -3321,6 +3321,7 @@
       "couldnt_stop_task": "无法停止该进程",
       "commands_or_skills": "命令或技能",
       "drop_to_mention": "松开以提及",
+      "cross_device_file": "无法跨设备拖放文件。请先在此设备上打开该文件。",
       "mention_sections": {
         "files": "文件",
         "chats": "对话",

@@ -111,6 +111,16 @@ fn json_of(shared: &Shared) -> Json {
 }
 
 #[test]
+fn worker_file_context_leaves_nonabsolute_parent_directories_to_the_engine() {
+    for cwd in [None, Some("~"), Some("relative")] {
+        let value = worker_session("codex-flow:doc", "parent", "device", cwd, false, false);
+        let session: Json = serde_json::from_str(&value.to_json()).unwrap();
+        assert_eq!(session["file_session"]["id"], "parent");
+        assert_eq!(session["file_session"]["absolute_paths"], false);
+    }
+}
+
+#[test]
 fn dispatches_follow_patched_commands_and_survive_entry_folding() {
     let mut entry = Entry::new(json!({"id":"entry", "createdAt":123456, "parts":[
         {"id":"tool", "kind":"tool", "call":{"kind":"exec", "command":"echo waiting"}}
@@ -140,12 +150,19 @@ fn synthetic_worker_uses_only_the_remote_transcript_stream_and_reports_old_host(
         json!({ "chatId":"parent-chat", "targetDeviceId":"remote-device", "projectKey":"ce825d28e48449065779", "cardId":"F6" })
     );
     let id = request["id"].clone();
-    peer.send(Peer::Send(json!({"id":id, "item":{"live":true, "entries":[
-        {"id":"worker-message", "role":"assistant", "status":"complete", "createdAt":1000,
-         "parts":[{"id":"p", "kind":"text", "text":"worker transcript"}]},
-        {"id":"review-message", "role":"assistant", "status":"complete", "createdAt":2000,
-         "parts":[{"id":"review", "kind":"text", "text":"stable review"}]}
-    ]}})))
+    assert_eq!(json_of(&view.session)["file_session"]["id"], "parent-chat");
+    assert_eq!(
+        json_of(&view.session)["file_session"]["device"],
+        "remote-device"
+    );
+    peer.send(Peer::Send(
+        json!({"id":id, "item":{"live":true, "worktree":"/work/card", "entries":[
+            {"id":"worker-message", "role":"assistant", "status":"complete", "createdAt":1000,
+             "parts":[{"id":"p", "kind":"text", "text":"worker transcript"}]},
+            {"id":"review-message", "role":"assistant", "status":"complete", "createdAt":2000,
+             "parts":[{"id":"review", "kind":"text", "text":"stable review"}]}
+        ]}}),
+    ))
     .unwrap();
     pump_until(&rpc, || {
         json_of(&view.messages)
@@ -153,11 +170,12 @@ fn synthetic_worker_uses_only_the_remote_transcript_stream_and_reports_old_host(
             .contains("worker transcript")
     });
     assert_eq!(json_of(&view.session)["working"], true);
+    assert_eq!(json_of(&view.session)["file_session"]["cwd"], "/work/card");
     let before = view
         .messages
         .with_untracked(|value| value.list()[1].clone());
     peer.send(Peer::Send(
-        json!({"id":id, "item":{"live":false, "entries":[
+        json!({"id":id, "item":{"live":false, "worktree":"/work/card", "entries":[
             {"id":"worker-message", "role":"assistant", "status":"complete", "createdAt":1000,
              "parts":[{"id":"p", "kind":"text", "text":"finished worker transcript"}]},
             {"id":"review-message", "role":"assistant", "status":"complete", "createdAt":2000,
@@ -192,6 +210,8 @@ fn synthetic_worker_uses_only_the_remote_transcript_stream_and_reports_old_host(
         json_of(&view.session)["id"],
         "codex-flow:remote-device:ce825d28e48449065779:F6"
     );
+    assert_eq!(json_of(&view.session)["file_session"]["id"], "parent-chat");
+    assert_eq!(json_of(&view.session)["file_session"]["cwd"], "/work/card");
     // A second close-time request would expose a spurious doc, blob or queue
     // watch; there are no such watches after a terminal error.
     assert_eq!(view.open.borrow().as_ref().unwrap().watches.len(), 1);

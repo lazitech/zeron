@@ -3,4 +3,5 @@ mod process;
 mod worker;
 
 pub use process::Worker;
+pub(crate) use process::CANCELLED;
 pub use worker::run_stdio;

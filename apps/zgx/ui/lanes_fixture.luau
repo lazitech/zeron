@@ -269,13 +269,31 @@ stub_lanes.watch = function(slot: string, id: string?, frozen: boolean?, _chat: 
 	if id then
 		lanes.view(slot).messages:set({ { id = `{id}-m`, role = "assistant", text = `This is {id}` } })
 		if string.sub(id, 1, 11) == "codex-flow:" then
-			lanes.view(slot).session:set({ id = id, state = "ready", harness = "codex", codex_flow_unavailable = worker_transcript_unavailable })
+			lanes.view(slot).session:set({ id = id, state = "ready", harness = "codex", codex_flow_unavailable = worker_transcript_unavailable,
+				file_session = { id = _chat, device = "d", cwd = "/work/card", absolute_paths = true },
+			})
 		end
 		if id == "side-a" then
 			lanes.view(slot).session:set({ id = id, state = "ready", harness = "codex", model = "codex/gpt-6.1", effort = "medium", access = "edits", project = "p1", device = "d", branch = "feature", cwd = "/proj/.zeron/worktrees/feature", running = false, steers = true, context_tokens = 52000, context_window = 200000 })
 		end
 	end
 end
+ui.command { id = "worker_file_links", title = "Worker file links", run = function()
+	local files = require("@app/screens/files/api") :: any
+	files.read = function(target: any, path: string): any
+		note(`worker_read:{target.chat}:{target.device}:{target.root}:{path}`)
+		return settled(true, { path = path, checkout = "card-checkout", text = "worker file", hash = "hash", size = 11, encoding = "utf8", here = true })
+	end
+	files.open_external = function(target: any, path: string): any
+		note(`worker_external:{target.chat}:{target.device}:{target.root}:{path}`)
+		return settled(true, nil)
+	end
+	for _, tab in require("@app/screens/panel/state").of("chat:chat-1").tabs do
+		if tab.chat and string.sub(tab.chat, 1, 11) == "codex-flow:" then
+			lanes.view(tab.id).messages:set({ { id = "worker-links", role = "assistant", text = "[worker relative](src/worker.rs:12) [worker absolute](file:///tmp/worker.md) [worker inside](file:///work/card/inside.rs)" } })
+		end
+	end
+end }
 ui.command { id = "side_file_links", title = "Side chat file links", run = function()
 	local lane = table.clone(lanes.view("tab1").session:peek() :: any)
 	lane.device = "box"

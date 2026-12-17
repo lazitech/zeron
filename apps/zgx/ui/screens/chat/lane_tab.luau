@@ -926,11 +926,37 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 	end)
 	local lane_draft = ui.state(`chat_lane_draft_{chat}`, "")
 	local lane_atoms = ui.state(`chat_lane_atoms_{chat}`, {} :: { ComposerAtoms.AtomEntry })
+	local lane_device = ui.state(`chat_lane_device_{chat}`, nil :: string?)
+	local lane_place = ui.state(`chat_lane_place_{chat}`, nil :: { [string]: any }?)
 	local zone, carrying, carrying_session = nil :: any, nil :: any, nil :: any
 	if tab.kind == "side_chat" and data.split ~= true then
 		zone, carrying, carrying_session = Shared.own_drop_zone(`lane.{slot}`, chat, function()
 			focus:add(1)
-		end, { text = lane_draft, atoms = lane_atoms })
+		end, { text = lane_draft, atoms = lane_atoms }, function(): string?
+			local parent = lanes.unsent:peek()[chat]
+			if parent then
+				if lane_place:peek() then return lane_device:peek() or sessions.here:peek() end
+				local start = lanes.starts:peek()[chat]
+				if start and start.device then return start.device end
+			else
+				local s = view.session:peek()
+				if s and s.id == chat and s.device then return s.device end
+				local fork = lanes.forks:peek()[chat]
+				parent = if fork then fork.source else nil
+			end
+			if parent then
+				local now = sessions.now:peek()
+				for _, c in now.chats do
+					if c.id == parent then return c.device end
+				end
+				for _, list in now.children or {} do
+					for _, c in list do
+						if c.id == parent then return c.device end
+					end
+				end
+			end
+			return nil
+		end)
 	end
 	local split = data.split == true
 	ui.effect(function()
@@ -993,9 +1019,15 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		local s = view.session:get()
 		return if s and s.state ~= "missing" then s else nil
 	end
-	local pictures = ReplyImages.for_session(lane_session)
-	local sent_pictures = ReplyImages.for_attachments(function(): any
+	local function link_session(): any
 		local s = lane_session()
+		-- Worker doc IDs belong only to transcript watches. Files are opened
+		-- through the dispatching chat, in the worker's own checkout.
+		return if M.is_worker(tab) then (if s then s.file_session else nil) else s
+	end
+	local pictures = ReplyImages.for_session(link_session)
+	local sent_pictures = ReplyImages.for_attachments(function(): any
+		local s = link_session()
 		if s then
 			return { id = s.id, device = s.device, cwd = s.cwd, here = sessions.here:get() }
 		end
@@ -1007,13 +1039,16 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		return { id = open.id, device = open.device, cwd = open.cwd, here = sessions.here:get() }
 	end)
 	local function home_session(): string?
+		if M.is_worker(tab) then
+			return data.parent
+		end
 		if split then
 			return chat
 		end
 		local s = route.session:peek()
 		return if s then s.id else nil
 	end
-	local open_link = TranscriptOpen(home_session, lane_session, if split
+	local open_link = TranscriptOpen(home_session, link_session, if split
 		then function()
 			route.open_session(chat)
 		end
@@ -1106,10 +1141,10 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 			end
 		end,
 		link_menu = LinkMenu(open_link, function(): any
-			return view.session:peek()
+			return link_session()
 		end),
 		link_chip = LinkChips(function(): any
-			return view.session:peek()
+			return link_session()
 		end),
 		was_at_end = if split then anchor:peek() == nil else nil,
 	}

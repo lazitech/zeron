@@ -305,6 +305,10 @@ pub struct CodexFlowSnapshot {
 #[serde(rename_all = "camelCase")]
 pub struct CodexFlowTranscriptFrame {
     pub entries: Vec<serde_json::Value>,
+    /// The card's worktree, when its state records one. File links use this
+    /// directory through the dispatching chat, never the synthetic doc ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
     /// The card is still active, so more may follow.
     pub live: bool,
 }
