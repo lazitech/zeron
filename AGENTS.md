@@ -11,24 +11,51 @@
   conda activate zeron-dev
   ```
 
-- Launch the desktop app with `cargo run -p zeron`.
+- The desktop app is the zgx app (`apps/zgx`, its own Cargo workspace: Luau UI
+  in `ui/`, Rust host in `src/`) plus the root workspace's `zeron-engine`.
+  The root `zeron` binary is now only the CLI ("this `zeron` has no window");
+  the old GPUI app (`crates/ui`) was removed upstream, and its last personal
+  state is tagged `personal-gpui-ui-final`.
+- Development build and run (staging data `~/.zeron-staging`, port 27871; a
+  development build never opens the production `~/.zeron`):
+
+  ```sh
+  export PATH=/home/lazic/.local/share/codex-flow-shims/zeron:$PATH
+  export CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=8
+  unset CARGO_TARGET_DIR
+  cargo build --locked -p zeron --bin zeron-engine
+  (cd apps/zgx && cargo build --locked && ./target/debug/zeron-zgx)
+  ```
+
+- The personal release is packaged with `./scripts/build-zgx-personal.sh`
+  (stage under `target/package/`); `--install [DIR]` copies it to
+  `~/.local/share/zeron-app/<version>` and repoints `current`, and only
+  `--link-launcher` repoints `~/.local/bin/zeron`. Previous installs stay for
+  rollback. See `docs/development/conda.md` (build, install, rollback).
+- Build with at most eight jobs and run Cargo builds and test suites one at a
+  time: parallel heavy builds froze this machine. Never share one
+  `CARGO_TARGET_DIR` between worktrees of this repository.
 - To recreate the environment on this Linux machine, run
   `./scripts/setup-conda-dev.sh`. It uses `environment.yml` and installs the
   Rust toolchain selected by `rust-toolchain.toml` inside the Conda prefix.
 - Cargo's registry and Rust toolchains are kept inside the Conda environment
   (`CARGO_HOME` and `RUSTUP_HOME`). Keep this isolation; do not mix the
   environment with a separate system Cargo installation.
-- `./scripts/cleanup-after-build.py` retains the desktop executable but removes
-  build intermediates, Cargo downloads, and the Conda Rust toolchain by default.
-  After cleanup, launch with `zeron` directly. Before running Cargo again,
-  activate `zeron-dev` and run `./scripts/bootstrap-conda-rust.sh` to restore Rust.
-  See `docs/development/conda.md` for preview and optional retention flags.
+- `./scripts/cleanup-after-build.py` keeps the installed zgx package (or,
+  without an install, the staged one) and removes both workspaces' build
+  intermediates (`target/`, `apps/zgx/target/`), Cargo downloads and the Conda
+  Rust toolchain by default. It refuses to run while `~/.local/bin/zeron` (or
+  any link on its way) points into something it would delete, so preserve the
+  old executable and repoint the launcher first. Before running Cargo again,
+  activate `zeron-dev` and run `./scripts/bootstrap-conda-rust.sh` to restore
+  Rust and the zgx CLI. See `docs/development/conda.md` for preview and
+  optional retention flags.
 - Linux desktop development also needs Ubuntu system headers and libraries.
   Follow the package list and `pkg-config` notes in
   [`docs/development/conda.md`](docs/development/conda.md). In particular,
-  GPUI's Linux browser helper needs `/usr/bin/pkg-config` to discover the
-  system WebKit/GLib libraries; Conda's `pkg-config` can return incompatible
-  paths.
+  the Linux browser helper needs `/usr/bin/pkg-config` (the shim directory
+  above provides it) to discover the system WebKit/GLib libraries; Conda's
+  `pkg-config` can return incompatible paths.
 
 ## Personal usage statistics branch
 
@@ -98,11 +125,9 @@
   pre-merge state (local `main` at `c552ee46`, which already contained
   `feature/statistics-dashboard` and the PDF preview) is saved as
   `backup/personal-before-upstream-20261214-c552ee46`. The merge deliberately
-  stops before `fee8cfa1`, where upstream deletes the GPUI app (`crates/ui`)
-  in favor of the Luau-based zgx app; every personal UI feature lives in
-  `crates/ui`, so moving past it means either keeping the old app or porting
-  the personal features to zgx. That decision is the user's and still open.
-  Personal behavior moved onto upstream's new interfaces: usage/goal
+  stopped before `fee8cfa1`, where upstream deletes the GPUI app (`crates/ui`)
+  in favor of the Luau-based zgx app; the user later chose to port every
+  personal UI feature to zgx (next entry). Personal behavior moved onto upstream's new interfaces: usage/goal
   snapshot writes go through `SessionDoc::commit`, the buffered run journal
   keeps timestamped lines and flushes before statistics reads, the ACP
   prewarm/`run_spawned` path still prepares the Pi context bridge, Codex
@@ -122,6 +147,47 @@
 
   Default cleanup freed about 40.45 GiB and retained the runnable v0.3.7
   executable (394 MiB target directory).
+- Official `main` through `83e15135` (v0.3.32-4, 254 commits past the prior
+  merge, past upstream's removal of the GPUI app) was merged on 2026-12-16,
+  with every personal UI feature rebuilt on the zgx app. The work ran on
+  `feature/zgx-migration` (official merge `51aa12e3`; plan and progress in
+  `docs/development/zgx-migration.md`) and reached `main` as `030774e6`. The
+  pre-merge `main` is saved as `backup/personal-before-zgx-20261216-0399f44b`,
+  and the old GPUI app's last personal state is the tag
+  `personal-gpui-ui-final` (behaviour reference for the port). Ported:
+  statistics page and heatmap (`src/statistics.rs`, `ui/screens/statistics/`),
+  session tokens beside the context ring (`src/session_usage.rs`), Codex
+  `/goal` (`src/goal_snapshot.rs`), Codex choice questions
+  (`src/text_choice.rs`, `src/codex_questions.rs`), the Codex workers section
+  (`src/codex_flow*.rs`), PDF preview (`src/pdf/`, `src/pdf_preview.rs`,
+  rendered in a child process), the lunar wallpaper library and full-window
+  glass homepage (`src/wallpaper_library.rs`), ASCII Earth
+  (`src/ascii_earth*.rs`), Lunar Graphite, transcript link rules, mouse
+  back/forward, the moon icon, update/Appshots behaviour, personal settings in
+  settings search, and the zgx build/install/cleanup scripts. Backend personal
+  changes (native history statistics, Pi context/history bridges, provider
+  switch usage clearing) carried over in the official merge. Personal
+  features target the default (v3) template only; the legacy Zeron v2
+  template copies under `apps/zgx/ui/templates/zeron-v2/` are deliberately not
+  ported. Validation: root library tests, zgx host unit and integration tests,
+  the full Luau UI suite, the script tests, and two full integration reviews
+  whose findings were fixed. Known failures that also occur on the base or
+  only in a sandboxed/parallel run:
+  - zgx `plugins::official::tests::zeron_v2_is_in_step_with_the_default`
+    (upstream never re-blessed v2), `a_reload_keeps_the_project_editor_open`,
+    and the composer typing-cost tests fail on the base on this machine;
+  - six Luau tests fail on the base (mention launcher `@` insertion, command
+    row height, long-message fold, markdown window height);
+  - engine `commands::...it_runs_where_it_is_asked...`,
+    `device_stats::...collecting_on_this_machine...` and
+    `spaces::...only_changed_git_inputs_run_git` pass alone but fail inside a
+    sandbox or under a parallel run; zgx `cli.rs`
+    `the_engine_s_subcommands_run_in_the_helper_beside_the_app` can hit
+    ETXTBSY in parallel and passes alone.
+
+  At the time of the merge the user still launched the old GPUI executable
+  (`~/.local/bin/zeron` -> `target/debug/zeron`); switching the launcher to an
+  installed zgx package, after backing up `~/.zeron`, is the user's call.
 - Personal homepage appearance also includes an optional native ASCII Earth:
   real NASA land/ocean imagery with EUMETSAT clouds from Live Cloud Maps,
   three-hour cloud refreshes, a cached/bundled offline snapshot, light/dark ink,
@@ -218,9 +284,14 @@
 
 - 合并前检查上次官方基线到本地的差异，以及本轮官方变更，逐项识别个人功能。
   必须保留**全部本地开发功能**，不能只保留统计页面或仅处理发生冲突的文件。
-  已知个人功能包括统计仪表盘与热力图、会话 Token 计数、原生历史统计读取、
-  Pi 历史与上下文桥接、全窗口背景、鼠标导航和右侧栏 Codex workers 概览；
-  这份列表不替代实际差异检查。
+  已知个人功能（界面在 `apps/zgx`）包括：统计页与热力图、会话 Token 计数、
+  Codex `/goal`、Codex 选项问题、右侧栏 Codex workers、PDF 预览、月球壁纸图库与
+  全窗口玻璃首页、ASCII 地球、Lunar Graphite、链接点击规则、鼠标侧键导航、
+  月亮图标、更新与 Appshots 行为、设置搜索中的个人设置项、zgx 构建/安装/清理脚本；
+  后端有原生历史统计读取、Pi 历史与上下文桥接、切换 provider 时清空用量。
+  这份列表不替代实际差异检查。官方改动 `apps/zgx` 的大文件（`src/chat.rs`、
+  `main.rs`、shell 与 composer 的 Luau）时，个人代码应留在独立模块，只在大文件里保留调用点。
+  个人功能只做默认（v3）模板，不移植 `apps/zgx/ui/templates/zeron-v2/`。
 - 冲突按功能意图逐项整合，官方重构后将个人行为迁移到新接口。
   不要对整批冲突直接选 `ours` / `theirs`，也不要为通过编译而删除个人功能。
 - 检查合并结果，包含没有文本冲突的行为变化；保留本地设置、数据兼容性和
@@ -236,22 +307,37 @@
   source /home/lazic/miniconda3/etc/profile.d/conda.sh
   conda activate zeron-dev
   ./scripts/bootstrap-conda-rust.sh
-  cargo build --locked
+  export PATH=/home/lazic/.local/share/codex-flow-shims/zeron:$PATH
+  export CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=8
+  unset CARGO_TARGET_DIR
+  cargo build --locked -p zeron --bin zeron-engine
+  (cd apps/zgx && cargo build --locked)
   ```
 
 - 核对实际 `cargo` / `rustc` 路径和版本，以及系统 `pkg-config`、OpenSSL 配置。
   编译失败时修复根因并重新编译，不跳过失败继续清理或推送。
-- 在清理前运行与本轮改动和个人功能相关的测试。涉及这些核心模块时可运行：
+  所有构建和测试逐个串行运行，不同时跑多套。
+- 在清理前运行与本轮改动和个人功能相关的测试（Luau 与 zgx 测试必须用英文 locale，
+  本机是中文环境，会改变测试匹配的标签）：
 
   ```sh
-  cargo test --locked -p zeron-doc -p zeron-engine -p zeron-harness -p zeron-ui --lib
+  cargo test --locked -p zeron-proto -p zeron-doc -p zeron-theme -p zeron-rpc -p zeron-engine --lib
+  cd apps/zgx
+  export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 LANGUAGE=en
+  cargo test --locked --bin zeron-zgx
+  cargo test --locked --no-fail-fast --test '*'
+  ~/.local/share/zgx-cli/bin/zgx test ui
   ```
 
-- 原生 agent / Pi 桥接改动还需执行对应集成测试；界面行为改动需启动桌面检查
-  相关个人功能。清理脚本自身改动时运行 `python3 scripts/test-cleanup-after-build.py`。
+  已知在基线或并行/沙箱下失败、单独运行通过的测试见上面 v0.3.32 合并记录；
+  新出现的失败需调查，不能直接归为已知。
+- 原生 agent / Pi 桥接改动还需执行对应集成测试；界面行为改动需启动开发版
+  （staging 数据）检查相关个人功能。脚本改动时运行
+  `python3 scripts/test-cleanup-after-build.py` 和 `python3 scripts/test-build-zgx-personal.py`。
   根据实际变更选择必要检查；测试失败需调查、修复或有证据地确认环境原因。
-- 确认 `./target/debug/zeron --version` 输出本轮预期版本，检查最终差异和
-  `git diff --check`，确保个人功能保留完整。
+- 用 `./scripts/build-zgx-personal.sh` 打包并核对包内 `zeron` / `zeron-engine`
+  输出本轮预期版本，检查最终差异和 `git diff --check`，确保个人功能保留完整。
+  只有用户已切换到 zgx 安装版时才加 `--install`（与 `--link-launcher`）。
 
 ### 4. 编译验证成功后，实际清理空间
 
@@ -260,12 +346,14 @@
   ```sh
   ./scripts/cleanup-after-build.py --dry-run
   ./scripts/cleanup-after-build.py
-  ./target/debug/zeron --version
+  ~/.local/bin/zeron --version
   ```
 
-- 使用脚本默认范围：保留可运行桌面程序，去掉调试信息，删除编译中间文件、
-  Cargo 下载缓存和 Conda 内的 Rust 工具链。保留 Rustup 安装入口、Conda 基础环境
-  和 Zeron 用户数据。不要对保留程序再运行 `cargo clean`。
+- 使用脚本默认范围：保留已安装（或已暂存）的 zgx 包，去掉调试信息，删除两个
+  工作区的编译中间文件、Cargo 下载缓存和 Conda 内的 Rust 工具链。保留 Rustup
+  安装入口、Conda 基础环境和 Zeron 用户数据。不要运行 `cargo clean`。
+- 启动器仍指向将被删除的旧程序时脚本会拒绝清理：这时先按
+  `docs/development/conda.md` 保存旧程序并改好启动器，不要绕过这个检查。
 - 核对清理成功、程序仍能运行，并记录释放空间和剩余 `target` 大小。
   清理后使用 `zeron` 直接启动；下次构建前重新激活环境并运行 bootstrap。
   若旧程序仍在运行，退出并重新启动后，其旧可执行文件占用的空间才会释放。
@@ -296,8 +384,14 @@
   `$CONDA_PREFIX/share/ubuntu-openssl`; environment-scoped `OPENSSL_*`
   variables select these headers and the system OpenSSL runtime libraries.
   See the administrator-free setup in `docs/development/conda.md`.
-- For a requested visual check, activate `zeron-dev` and run `cargo run -p zeron`
-  from the repository root.
+- For a requested visual check, activate `zeron-dev`, build the engine and the
+  zgx app as in "Development environment", and run
+  `apps/zgx/target/debug/zeron-zgx` (staging data, never `~/.zeron`). Copying
+  `~/.zeron` into the staging directory would duplicate the device identity,
+  cloud session and agent credentials; do not do it without the user's say.
+- On Ubuntu GNOME the zgx window's default "毛玻璃" (frosted glass) material
+  shows the desktop through the window without blur; Settings → Appearance →
+  毛玻璃 turns it off.
 
 ## 使用用户的 Chrome 浏览器
 
